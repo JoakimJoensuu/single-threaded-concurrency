@@ -63,9 +63,20 @@ jobs:
             : > "$RUNNER_TEMP/format.log"
           fi
           if [ -n "$units" ]; then
-            resource=$(echo /usr/lib/llvm-23/lib/clang/*/include)
-            clang-tidy --experimental-custom-checks --extra-arg="-isystem${resource}" $units | tee "$RUNNER_TEMP/tidy.log"
-            tidy=${PIPESTATUS[0]}
+            resource=""
+            for dir in "${RUNNER_TEMP}/clang"/lib/clang/*/include /usr/lib/llvm-*/lib/clang/*/include; do
+              if [ -f "$dir/sanitizer/common_interface_defs.h" ]; then
+                resource=$dir
+                break
+              fi
+            done
+            if [ -n "$resource" ]; then
+              clang-tidy --experimental-custom-checks --extra-arg="-isystem${resource}" $units | tee "$RUNNER_TEMP/tidy.log"
+              tidy=${PIPESTATUS[0]}
+            else
+              echo "sanitizer headers not found" | tee "$RUNNER_TEMP/tidy.log"
+              tidy=1
+            fi
           else
             tidy=0
             : > "$RUNNER_TEMP/tidy.log"
