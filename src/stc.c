@@ -257,6 +257,12 @@ static uintptr_t entry_bits() {
   return bits;
 }
 
+#if defined(_M_ARM64) || defined(__aarch64__)
+static void keep_teb(CONTEXT *context) {
+  context->X18 = (DWORD64)NtCurrentTeb();
+}
+#endif
+
 static void prepare(struct stc *coroutine, void *stack_top) {
   alignas(16) CONTEXT current;
   RtlCaptureContext(&current);
@@ -264,6 +270,7 @@ static void prepare(struct stc *coroutine, void *stack_top) {
   coroutine->frame.captured = false;
   uintptr_t top = (uintptr_t)stack_top & ~((uintptr_t)16 - 1);
 #if defined(_M_ARM64) || defined(__aarch64__)
+  keep_teb(&coroutine->frame.context);
   coroutine->frame.context.Sp = top;
   coroutine->frame.context.Pc = (DWORD64)entry_bits();
   coroutine->frame.context.Lr = 0;
@@ -278,6 +285,10 @@ static void prepare(struct stc *coroutine, void *stack_top) {
 
 static void swap(struct stc_frame *origin, struct stc_frame *target) {
   RtlCaptureContext(&origin->context);
+#if defined(_M_ARM64) || defined(__aarch64__)
+  keep_teb(&origin->context);
+  keep_teb(&target->context);
+#endif
   if (!origin->captured) {
     origin->captured = true;
     RtlRestoreContext(&target->context, nullptr);
