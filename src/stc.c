@@ -283,7 +283,8 @@ static void prepare(struct stc *coroutine, void *stack_top) {
 #endif
 }
 
-static void swap(struct stc_frame *origin, struct stc_frame *target) {
+static void swap(struct stc_frame *origin, struct stc_frame *target, void *stack,
+                 size_t stack_size) {
   RtlCaptureContext(&origin->context);
 #if defined(_M_ARM64) || defined(__aarch64__)
   keep_teb(&origin->context);
@@ -291,6 +292,15 @@ static void swap(struct stc_frame *origin, struct stc_frame *target) {
 #endif
   if (!origin->captured) {
     origin->captured = true;
+#if defined(_M_ARM64) || defined(__aarch64__)
+    unsigned char *low = stack;
+    NT_TIB *tib = &NtCurrentTeb()->NtTib;
+    tib->StackLimit = low;
+    tib->StackBase = low + stack_size;
+#else
+    (void)stack;
+    (void)stack_size;
+#endif
     RtlRestoreContext(&target->context, nullptr);
     unreachable();
   }
@@ -298,11 +308,11 @@ static void swap(struct stc_frame *origin, struct stc_frame *target) {
 }
 
 static void swap_from_scheduler(struct stc *target) {
-  swap(&scheduler()->frame, &target->frame);
+  swap(&scheduler()->frame, &target->frame, target->stack, target->stack_size);
 }
 
 static void swap_to_scheduler(struct stc *self) {
-  swap(&self->frame, &scheduler()->frame);
+  swap(&self->frame, &scheduler()->frame, scheduler()->stack, scheduler()->stack_size);
 }
 #elifdef __APPLE__
 static int capture_stack_limit() {
