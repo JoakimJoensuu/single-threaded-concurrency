@@ -29,7 +29,8 @@ target_compile_options(
     "$<$<COMPILE_LANGUAGE:C>:-Wall;-Wextra;-Wpedantic;-Werror;-Wconversion;-Wformat=2;-Wmissing-prototypes;-Wshadow;-Wstrict-prototypes>"
 )
 add_library(stc_sanitize INTERFACE)
-if(NOT WIN32 AND PROJECT_IS_TOP_LEVEL AND (CMAKE_C_COMPILER_ID MATCHES "Clang" OR CMAKE_C_COMPILER_ID STREQUAL "GNU"))
+option(STC_SANITIZE "Build with sanitizers" ON)
+if(STC_SANITIZE AND NOT WIN32 AND PROJECT_IS_TOP_LEVEL AND (CMAKE_C_COMPILER_ID MATCHES "Clang" OR CMAKE_C_COMPILER_ID STREQUAL "GNU"))
   target_compile_options(
     stc_sanitize
     INTERFACE
@@ -59,7 +60,8 @@ endif()
 target_include_directories(stc PUBLIC include)
 target_compile_features(stc PUBLIC c_std_23)
 if(WIN32)
-  target_compile_options(stc PUBLIC "/clang:-std=c23" -Wno-unused-command-line-argument)
+  target_compile_options(stc PUBLIC /std:c17 -Wno-pre-c23-compat -Wno-declaration-after-statement
+                                     -Wno-unused-command-line-argument)
 endif()
 target_link_libraries(stc PRIVATE stc_warnings stc_sanitize)
 if(APPLE)
