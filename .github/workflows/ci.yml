@@ -107,7 +107,8 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = Windows ]; then
-            cmake --build build --config Release
+            grep -n -E "LanguageStandard|AdditionalOptions|std:" build/stc.vcxproj
+            cmake --build build --config Release -- /clp:ShowCommandLine
           else
             cmake --build build
           fi
