@@ -294,7 +294,9 @@ static void swap(struct stc_frame *origin, struct stc_frame *target, void *stack
     origin->captured = true;
 #if defined(_M_ARM64) || defined(__aarch64__)
     unsigned char *low = stack;
-    NT_TIB *tib = &NtCurrentTeb()->NtTib;
+    struct _TEB *teb = NtCurrentTeb();
+    NT_TIB *tib = nullptr;
+    memcpy(&tib, &teb, sizeof tib);
     tib->StackLimit = low;
     tib->StackBase = low + stack_size;
 #else
