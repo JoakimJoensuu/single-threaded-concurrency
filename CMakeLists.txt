@@ -16,10 +16,11 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-if(WIN32 AND CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL 21.0)
-  # clang-cl has no /std:c23, and -clang:-std=c23 loses to the driver's default.
-  set(CMAKE_C23_STANDARD_COMPILE_OPTION "/std:clatest")
-  set(CMAKE_C23_EXTENSION_COMPILE_OPTION "/std:clatest")
+if(WIN32)
+  # The Visual Studio generator turns /std:clatest into LanguageStandard_C, and
+  # the ClangCL toolset does not pass that value to the compiler.
+  set(CMAKE_C23_STANDARD_COMPILE_OPTION "/clang:-std=c23")
+  set(CMAKE_C23_EXTENSION_COMPILE_OPTION "/clang:-std=c23")
 endif()
 
 if(PROJECT_IS_TOP_LEVEL AND NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
@@ -75,7 +76,7 @@ endif()
 target_include_directories(stc PUBLIC include)
 target_compile_features(stc PUBLIC c_std_23)
 if(WIN32)
-  target_compile_options(stc PUBLIC /std:clatest)
+  target_compile_options(stc PUBLIC "/clang:-std=c23")
 endif()
 target_link_libraries(stc PRIVATE stc_warnings stc_sanitize)
 if(APPLE)
