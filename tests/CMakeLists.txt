@@ -15,12 +15,12 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS OFF)
 FetchContent_MakeAvailable(cgreen)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-add_executable(test_yield yield.c)
-target_link_libraries(test_yield PRIVATE stc stc_warnings stc_sanitize cgreen_static)
-target_include_directories(test_yield SYSTEM PRIVATE ${cgreen_SOURCE_DIR}/include)
+add_executable(test_coroutine coroutine.c)
+target_link_libraries(test_coroutine PRIVATE stc stc_warnings stc_sanitize cgreen_static)
+target_include_directories(test_coroutine SYSTEM PRIVATE ${cgreen_SOURCE_DIR}/include)
 if(WIN32)
   # The language check does not match this executable, so clang-cl still
-  # compiles yield.c as C17. The target's only source is that C file.
-  target_compile_options(test_yield PRIVATE "SHELL:/clang:-std=c23")
+  # compiles coroutine.c as C17. The target's only source is that C file.
+  target_compile_options(test_coroutine PRIVATE "SHELL:/clang:-std=c23")
 endif()
-add_test(NAME yield_tests COMMAND test_yield)
+add_test(NAME coroutine_tests COMMAND test_coroutine)

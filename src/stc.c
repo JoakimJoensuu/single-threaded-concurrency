@@ -47,7 +47,13 @@ struct stc_frame {
 };
 #endif
 
-struct stc {
+struct deferral {
+  void (*function)(void *);
+  void *argument;
+  struct deferral *next;
+};
+
+struct stc_coroutine {
   void (*function)(void *);
   void *argument;
 #ifdef _WIN32
@@ -59,15 +65,17 @@ struct stc {
   size_t mapping_size;
   void *stack;
   size_t stack_size;
-  struct stc *next;
+  struct stc_coroutine *next;
+  struct deferral *deferrals;
   void *fake_stack;
+  bool entered;
   bool finished;
 };
 
 struct scheduler {
-  struct stc *ready_head;
-  struct stc *ready_tail;
-  struct stc *current;
+  struct stc_coroutine *ready_head;
+  struct stc_coroutine *ready_tail;
+  struct stc_coroutine *current;
 #ifdef _WIN32
   struct stc_frame frame;
 #else
@@ -76,7 +84,9 @@ struct scheduler {
   void *stack;
   size_t stack_size;
   void *fake_stack;
+  struct stc_coroutine *resumer;
   size_t stack_limit;
+  bool running_defers;
   bool initialized;
 };
 
@@ -92,7 +102,7 @@ void stc_switch(void **origin, void **target);
 void *stc_prepare(void *stack_top, void (*entry)());
 #endif
 
-static void enqueue(struct stc *coroutine) {
+static void enqueue(struct stc_coroutine *coroutine) {
   coroutine->next = nullptr;
   if (scheduler()->ready_tail == nullptr) {
     scheduler()->ready_head = coroutine;
@@ -103,8 +113,8 @@ static void enqueue(struct stc *coroutine) {
   scheduler()->ready_tail = coroutine;
 }
 
-static struct stc *dequeue() {
-  struct stc *coroutine = scheduler()->ready_head;
+static struct stc_coroutine *dequeue() {
+  struct stc_coroutine *coroutine = scheduler()->ready_head;
   if (coroutine == nullptr) {
     return nullptr;
   }
@@ -129,7 +139,16 @@ static void release(void *mapping, size_t mapping_size) {
 #endif
 }
 
-static void destroy(struct stc *coroutine) {
+static void free_deferrals(struct stc_coroutine *coroutine) {
+  while (coroutine->deferrals != nullptr) {
+    struct deferral *deferral = coroutine->deferrals;
+    coroutine->deferrals = deferral->next;
+    free(deferral);
+  }
+}
+
+static void destroy(struct stc_coroutine *coroutine) {
+  free_deferrals(coroutine);
   release(coroutine->mapping, coroutine->mapping_size);
   free(coroutine);
 }
@@ -250,10 +269,9 @@ static int capture_scheduler_stack() {
   return 0;
 }
 
-static uintptr_t entry_bits() {
+static uintptr_t entry_bits(void (*entry)()) {
   uintptr_t bits = 0;
-  void (*function)() = enter;
-  memcpy(&bits, (const void *)&function, sizeof bits);
+  memcpy(&bits, (const void *)&entry, sizeof bits);
   return bits;
 }
 
@@ -263,7 +281,7 @@ static void keep_teb(CONTEXT *context) {
 }
 #endif
 
-static void prepare(struct stc *coroutine, void *stack_top) {
+static void prepare(struct stc_coroutine *coroutine, void *stack_top, void (*entry)()) {
   alignas(16) CONTEXT current;
   RtlCaptureContext(&current);
   coroutine->frame.context = current;
@@ -272,12 +290,12 @@ static void prepare(struct stc *coroutine, void *stack_top) {
 #if defined(_M_ARM64) || defined(__aarch64__)
   keep_teb(&coroutine->frame.context);
   coroutine->frame.context.Sp = top;
-  coroutine->frame.context.Pc = (DWORD64)entry_bits();
+  coroutine->frame.context.Pc = (DWORD64)entry_bits(entry);
   coroutine->frame.context.Lr = 0;
 #elif defined(_M_X64) || defined(__x86_64__)
   top -= sizeof(void *);
   coroutine->frame.context.Rsp = top;
-  coroutine->frame.context.Rip = (DWORD64)entry_bits();
+  coroutine->frame.context.Rip = (DWORD64)entry_bits(entry);
 #else
 #error stc supports Windows x64 and arm64
 #endif
@@ -309,11 +327,11 @@ static void swap(struct stc_frame *origin, struct stc_frame *target, void *stack
   origin->captured = false;
 }
 
-static void swap_from_scheduler(struct stc *target) {
+static void swap_from_scheduler(struct stc_coroutine *target) {
   swap(&scheduler()->frame, &target->frame, target->stack, target->stack_size);
 }
 
-static void swap_to_scheduler(struct stc *self) {
+static void swap_to_scheduler(struct stc_coroutine *self) {
   swap(&self->frame, &scheduler()->frame, scheduler()->stack, scheduler()->stack_size);
 }
 #elifdef __APPLE__
@@ -401,20 +419,28 @@ static int capture_scheduler_stack() {
 #endif
 
 #ifndef _WIN32
-static void prepare(struct stc *coroutine, void *stack_top) {
-  coroutine->stack_pointer = stc_prepare(stack_top, enter);
+static void prepare(struct stc_coroutine *coroutine, void *stack_top, void (*entry)()) {
+  coroutine->stack_pointer = stc_prepare(stack_top, entry);
 }
 
-static void swap_from_scheduler(struct stc *target) {
+static void swap_from_scheduler(struct stc_coroutine *target) {
   stc_switch(&scheduler()->stack_pointer, &target->stack_pointer);
 }
 
-static void swap_to_scheduler(struct stc *self) {
+static void swap_to_scheduler(struct stc_coroutine *self) {
   stc_switch(&self->stack_pointer, &scheduler()->stack_pointer);
 }
 #endif
 
-static void switch_from_scheduler(struct stc *target) {
+static void swap_between(struct stc_coroutine *origin, struct stc_coroutine *target) {
+#ifdef _WIN32
+  swap(&origin->frame, &target->frame, target->stack, target->stack_size);
+#else
+  stc_switch(&origin->stack_pointer, &target->stack_pointer);
+#endif
+}
+
+static void switch_from_scheduler(struct stc_coroutine *target) {
   scheduler()->current = target;
   start_fiber(&scheduler()->fake_stack, target->stack, target->stack_size);
   swap_from_scheduler(target);
@@ -423,15 +449,15 @@ static void switch_from_scheduler(struct stc *target) {
 }
 
 static void yield_to_scheduler() {
-  struct stc *self = scheduler()->current;
+  struct stc_coroutine *self = scheduler()->current;
   start_fiber(&self->fake_stack, scheduler()->stack, scheduler()->stack_size);
   scheduler()->current = nullptr;
   swap_to_scheduler(self);
   finish_fiber(self->fake_stack);
 }
 
-static void finish_to_scheduler() {
-  struct stc *self = scheduler()->current;
+[[noreturn]] static void finish_to_scheduler() {
+  struct stc_coroutine *self = scheduler()->current;
   self->finished = true;
   start_fiber(nullptr, scheduler()->stack, scheduler()->stack_size);
   scheduler()->current = nullptr;
@@ -439,13 +465,71 @@ static void finish_to_scheduler() {
   unreachable();
 }
 
+static void run_defers(struct stc_coroutine *coroutine) {
+  bool nested = scheduler()->running_defers;
+  scheduler()->running_defers = true;
+  while (coroutine->deferrals != nullptr) {
+    struct deferral *deferral = coroutine->deferrals;
+    coroutine->deferrals = deferral->next;
+    void (*function)(void *) = deferral->function;
+    void *argument = deferral->argument;
+    free(deferral);
+    function(argument);
+  }
+  scheduler()->running_defers = nested;
+}
+
+static void drop_suspended_fiber(struct stc_coroutine *coroutine) {
+  finish_fiber(coroutine->fake_stack);
+  coroutine->fake_stack = nullptr;
+  start_fiber(nullptr, coroutine->stack, coroutine->stack_size);
+  finish_fiber(nullptr);
+}
+
 static void enter() {
   finish_fiber(nullptr);
-  scheduler()->current->function(scheduler()->current->argument);
+  struct stc_coroutine *self = scheduler()->current;
+  self->entered = true;
+  self->function(self->argument);
+  run_defers(self);
   finish_to_scheduler();
 }
 
-int stc_init() {
+[[noreturn]] static void enter_cleanup() {
+  struct stc_coroutine *self = scheduler()->current;
+  struct stc_coroutine *killer = scheduler()->resumer;
+  drop_suspended_fiber(self);
+  run_defers(self);
+  start_fiber(nullptr, killer->stack, killer->stack_size);
+  scheduler()->current = killer;
+  scheduler()->resumer = nullptr;
+  swap_between(self, killer);
+  unreachable();
+}
+
+static void detach(struct stc_coroutine *coroutine) {
+  struct stc_coroutine *previous = nullptr;
+  struct stc_coroutine *queued = scheduler()->ready_head;
+  while (queued != nullptr) {
+    if (queued == coroutine) {
+      if (previous == nullptr) {
+        scheduler()->ready_head = coroutine->next;
+      } else {
+        previous->next = coroutine->next;
+      }
+      if (scheduler()->ready_tail == coroutine) {
+        scheduler()->ready_tail = previous;
+      }
+      coroutine->next = nullptr;
+      return;
+    }
+    previous = queued;
+    queued = queued->next;
+  }
+  unreachable();
+}
+
+int stc_initialize() {
   if (scheduler()->initialized) {
     unreachable();
   }
@@ -456,8 +540,8 @@ int stc_init() {
   return 0;
 }
 
-struct stc *stc_spawn(void (*function)(void *), void *argument) {
-  if (!scheduler()->initialized || function == nullptr) {
+struct stc_coroutine *stc_submit(void (*function)(void *), void *argument) {
+  if (!scheduler()->initialized || function == nullptr || scheduler()->running_defers) {
     unreachable();
   }
 
@@ -476,7 +560,7 @@ struct stc *stc_spawn(void (*function)(void *), void *argument) {
     return nullptr;
   }
 
-  struct stc *coroutine = malloc(sizeof(*coroutine));
+  struct stc_coroutine *coroutine = malloc(sizeof(*coroutine));
   if (coroutine == nullptr) {
     release(mapping, mapping_size);
     return nullptr;
@@ -490,20 +574,72 @@ struct stc *stc_spawn(void (*function)(void *), void *argument) {
   coroutine->mapping_size = mapping_size;
   coroutine->stack = stack;
   coroutine->stack_size = usable;
-  prepare(coroutine, stack + usable);
+  prepare(coroutine, stack + usable, enter);
   coroutine->next = nullptr;
+  coroutine->deferrals = nullptr;
   coroutine->fake_stack = nullptr;
+  coroutine->entered = false;
   coroutine->finished = false;
   enqueue(coroutine);
   return coroutine;
 }
 
 void stc_yield() {
-  if (scheduler()->current == nullptr) {
+  if (scheduler()->current == nullptr || scheduler()->running_defers) {
     unreachable();
   }
   enqueue(scheduler()->current);
   yield_to_scheduler();
+}
+
+int stc_defer(void (*function)(void *), void *argument) {
+  struct stc_coroutine *self = scheduler()->current;
+  if (self == nullptr || function == nullptr) {
+    unreachable();
+  }
+  struct deferral *deferral = malloc(sizeof(*deferral));
+  if (deferral == nullptr) {
+    return -1;
+  }
+  deferral->function = function;
+  deferral->argument = argument;
+  deferral->next = self->deferrals;
+  self->deferrals = deferral;
+  return 0;
+}
+
+[[noreturn]] void stc_finish() {
+  struct stc_coroutine *self = scheduler()->current;
+  if (self == nullptr || scheduler()->running_defers) {
+    unreachable();
+  }
+  run_defers(self);
+  finish_to_scheduler();
+}
+
+void stc_kill(struct stc_coroutine *coroutine) {
+  struct stc_coroutine *killer = scheduler()->current;
+  if (!scheduler()->initialized || coroutine == nullptr || coroutine == killer) {
+    unreachable();
+  }
+  detach(coroutine);
+  if (!coroutine->entered) {
+    destroy(coroutine);
+    return;
+  }
+  if (killer == nullptr) {
+    unreachable();
+  }
+  unsigned char *top = coroutine->stack;
+  prepare(coroutine, top + coroutine->stack_size, enter_cleanup);
+  scheduler()->resumer = killer;
+  scheduler()->current = coroutine;
+  start_fiber(&killer->fake_stack, coroutine->stack, coroutine->stack_size);
+  swap_between(killer, coroutine);
+  finish_fiber(killer->fake_stack);
+  scheduler()->current = killer;
+  scheduler()->resumer = nullptr;
+  destroy(coroutine);
 }
 
 void stc_run() {
@@ -511,7 +647,7 @@ void stc_run() {
     unreachable();
   }
   for (;;) {
-    struct stc *next = dequeue();
+    struct stc_coroutine *next = dequeue();
     if (next == nullptr) {
       return;
     }
