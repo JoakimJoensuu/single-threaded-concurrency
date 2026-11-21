@@ -8,8 +8,8 @@ set(CGREEN_WITH_LIBXML2 OFF CACHE BOOL "" FORCE)
 
 FetchContent_Declare(
   cgreen
-  GIT_REPOSITORY https://github.com/JoakimJoensuu/cgreen.git
-  GIT_TAG fix-windows-clang-cl
+  GIT_REPOSITORY https://github.com/cgreen-devs/cgreen.git
+  GIT_TAG master
   GIT_SHALLOW TRUE)
 set(CMAKE_EXPORT_COMPILE_COMMANDS OFF)
 FetchContent_MakeAvailable(cgreen)
