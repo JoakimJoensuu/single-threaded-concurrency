@@ -19,8 +19,8 @@ add_executable(test_yield yield.c)
 target_link_libraries(test_yield PRIVATE stc stc_warnings stc_sanitize cgreen_static)
 target_include_directories(test_yield SYSTEM PRIVATE ${cgreen_SOURCE_DIR}/include)
 if(WIN32)
-  # Linking the C++ library makes this a C++ project. The ClangCL toolset then
-  # drops the C language standard, so the test is compiled as C17.
-  target_compile_options(test_yield PRIVATE "$<$<COMPILE_LANGUAGE:C>:/clang:-std=c23>")
+  # The language check does not match this executable, so clang-cl still
+  # compiles yield.c as C17. The target's only source is that C file.
+  target_compile_options(test_yield PRIVATE "SHELL:/clang:-std=c23")
 endif()
 add_test(NAME yield_tests COMMAND test_yield)
