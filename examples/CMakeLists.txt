@@ -1,0 +1,5 @@
+add_executable(yield yield.c)
+target_link_libraries(yield PRIVATE stc stc_warnings stc_sanitize)
+if(STC_TESTS)
+  add_test(NAME yield COMMAND yield)
+endif()

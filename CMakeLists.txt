@@ -1,0 +1,80 @@
+cmake_minimum_required(VERSION 3.21)
+project(single-threaded-concurrency LANGUAGES C)
+
+if(NOT WIN32 AND NOT APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  message(FATAL_ERROR "stc supports Linux, macOS, and Windows")
+endif()
+if(WIN32 AND NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+  message(FATAL_ERROR "Windows builds need Clang")
+endif()
+if(NOT WIN32)
+  enable_language(ASM)
+endif()
+
+set(CMAKE_C_STANDARD 23)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+if(PROJECT_IS_TOP_LEVEL AND NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
+  file(REMOVE "${CMAKE_SOURCE_DIR}/compile_commands.json")
+  file(CREATE_LINK "${CMAKE_BINARY_DIR}/compile_commands.json"
+       "${CMAKE_SOURCE_DIR}/compile_commands.json" SYMBOLIC COPY_ON_ERROR)
+endif()
+
+add_library(stc_warnings INTERFACE)
+target_compile_options(
+  stc_warnings
+  INTERFACE
+    "$<$<COMPILE_LANGUAGE:C>:-Wall;-Wextra;-Wpedantic;-Werror;-Wconversion;-Wformat=2;-Wmissing-prototypes;-Wshadow;-Wstrict-prototypes>"
+)
+add_library(stc_sanitize INTERFACE)
+if(NOT WIN32 AND PROJECT_IS_TOP_LEVEL AND (CMAKE_C_COMPILER_ID MATCHES "Clang" OR CMAKE_C_COMPILER_ID STREQUAL "GNU"))
+  target_compile_options(
+    stc_sanitize
+    INTERFACE
+      "$<$<COMPILE_LANGUAGE:C>:-g;-fsanitize=address,undefined;-fno-omit-frame-pointer;-fno-sanitize-recover=all>"
+  )
+  target_link_options(stc_sanitize INTERFACE -fsanitize=address,undefined)
+endif()
+
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+  set(stc_arch x64)
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+  set(stc_arch arm64)
+else()
+  message(FATAL_ERROR "stc supports x64 and arm64")
+endif()
+
+if(WIN32)
+  add_library(stc src/stc.c)
+else()
+  if(stc_arch STREQUAL "x64")
+    set(stc_switch_source src/switch_x86_64.S)
+  else()
+    set(stc_switch_source src/switch_aarch64.S)
+  endif()
+  add_library(stc src/stc.c ${stc_switch_source})
+endif()
+target_include_directories(stc PUBLIC include)
+target_compile_features(stc PUBLIC c_std_23)
+target_link_libraries(stc PRIVATE stc_warnings stc_sanitize)
+if(APPLE)
+  find_package(Threads REQUIRED)
+  target_link_libraries(stc PUBLIC Threads::Threads)
+endif()
+
+option(STC_EXAMPLES "Build examples" ${PROJECT_IS_TOP_LEVEL})
+option(STC_TESTS "Build tests" ${PROJECT_IS_TOP_LEVEL})
+
+if(STC_TESTS)
+  enable_testing()
+endif()
+
+if(STC_EXAMPLES)
+  add_subdirectory(examples)
+endif()
+
+if(STC_TESTS)
+  add_subdirectory(tests)
+endif()

@@ -1,0 +1,56 @@
+#if defined(__APPLE__)
+.macro stc_begin name
+.globl _\name
+.private_extern _\name
+_\name:
+.endm
+.macro stc_end name
+.endm
+#else
+#include <cet.h>
+.section .note.GNU-stack, "", @progbits
+.macro stc_begin name
+.globl \name
+.hidden \name
+.type \name, @function
+\name:
+_CET_ENDBR
+.endm
+.macro stc_end name
+.size \name, .-\name
+.endm
+#endif
+
+.text
+stc_begin stc_switch
+	push %rbp
+	push %rbx
+	push %r12
+	push %r13
+	push %r14
+	push %r15
+	mov %rsp, (%rdi)
+	mov (%rsi), %rsp
+	pop %r15
+	pop %r14
+	pop %r13
+	pop %r12
+	pop %rbx
+	pop %rbp
+	ret
+stc_end stc_switch
+
+stc_begin stc_prepare
+	sub $64, %rdi
+	xor %eax, %eax
+	mov %rax, (%rdi)
+	mov %rax, 8(%rdi)
+	mov %rax, 16(%rdi)
+	mov %rax, 24(%rdi)
+	mov %rax, 32(%rdi)
+	mov %rax, 40(%rdi)
+	mov %rsi, 48(%rdi)
+	mov %rax, 56(%rdi)
+	mov %rdi, %rax
+	ret
+stc_end stc_prepare

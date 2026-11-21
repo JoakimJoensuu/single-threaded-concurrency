@@ -1,0 +1,496 @@
+#include "stc.h"
+
+#include <errno.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#elifdef __APPLE__
+#include <pthread.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#elifdef __linux__
+#include <stdio.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <unistd.h>
+#else
+#error stc supports Linux, macOS, and Windows
+#endif
+
+#ifndef _WIN32
+#ifndef MAP_ANONYMOUS
+#define MAP_ANONYMOUS MAP_ANON
+#endif
+#endif
+
+#ifdef __SANITIZE_ADDRESS__
+#include <sanitizer/common_interface_defs.h>
+#endif
+
+#ifdef __linux__
+enum : size_t { default_stack_size = 2 * 1024 * 1024 };
+enum { map_line_length = 256, hexadecimal = 16 };
+#endif
+
+#ifdef _WIN32
+struct stc_frame {
+  alignas(16) CONTEXT context;
+  volatile bool captured;
+};
+#endif
+
+struct stc {
+  void (*function)(void *);
+  void *argument;
+#ifdef _WIN32
+  struct stc_frame frame;
+#else
+  void *stack_pointer;
+#endif
+  void *mapping;
+  size_t mapping_size;
+  void *stack;
+  size_t stack_size;
+  struct stc *next;
+  void *fake_stack;
+  bool finished;
+};
+
+struct scheduler {
+  struct stc *ready_head;
+  struct stc *ready_tail;
+  struct stc *current;
+#ifdef _WIN32
+  struct stc_frame frame;
+#else
+  void *stack_pointer;
+#endif
+  void *stack;
+  size_t stack_size;
+  void *fake_stack;
+  size_t stack_limit;
+  bool initialized;
+};
+
+static struct scheduler *scheduler() {
+  static struct scheduler state;
+  return &state;
+}
+
+static void enter();
+
+#ifndef _WIN32
+void stc_switch(void **origin, void **target);
+void *stc_prepare(void *stack_top, void (*entry)());
+#endif
+
+static void enqueue(struct stc *coroutine) {
+  coroutine->next = nullptr;
+  if (scheduler()->ready_tail == nullptr) {
+    scheduler()->ready_head = coroutine;
+    scheduler()->ready_tail = coroutine;
+    return;
+  }
+  scheduler()->ready_tail->next = coroutine;
+  scheduler()->ready_tail = coroutine;
+}
+
+static struct stc *dequeue() {
+  struct stc *coroutine = scheduler()->ready_head;
+  if (coroutine == nullptr) {
+    return nullptr;
+  }
+  scheduler()->ready_head = coroutine->next;
+  coroutine->next = nullptr;
+  if (scheduler()->ready_head == nullptr) {
+    scheduler()->ready_tail = nullptr;
+  }
+  return coroutine;
+}
+
+static void release(void *mapping, size_t mapping_size) {
+#ifdef _WIN32
+  (void)mapping_size;
+  if (VirtualFree(mapping, 0, MEM_RELEASE) == 0) {
+    unreachable();
+  }
+#else
+  if (munmap(mapping, mapping_size) != 0) {
+    unreachable();
+  }
+#endif
+}
+
+static void destroy(struct stc *coroutine) {
+  release(coroutine->mapping, coroutine->mapping_size);
+  free(coroutine);
+}
+
+static size_t system_page_size() {
+#ifdef _WIN32
+  SYSTEM_INFO info;
+  GetSystemInfo(&info);
+  return info.dwPageSize;
+#else
+  long value = sysconf(_SC_PAGESIZE);
+  if (value <= 0) {
+    return 0;
+  }
+  return (size_t)value;
+#endif
+}
+
+static size_t align_up(size_t size, size_t page) {
+  size_t remainder = size % page;
+  if (remainder == 0) {
+    return size;
+  }
+  size_t padding = page - remainder;
+  if (size > SIZE_MAX - padding) {
+    return 0;
+  }
+  return size + padding;
+}
+
+static void *create_mapping(size_t mapping_size) {
+  size_t page = system_page_size();
+  if (page == 0 || mapping_size < page) {
+    return nullptr;
+  }
+#ifdef _WIN32
+  void *mapping = VirtualAlloc(nullptr, mapping_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+  if (mapping == nullptr) {
+    return nullptr;
+  }
+  DWORD previous = 0;
+  if (VirtualProtect(mapping, page, PAGE_NOACCESS, &previous) == 0) {
+    release(mapping, mapping_size);
+    return nullptr;
+  }
+  return mapping;
+#else
+  void *mapping =
+      mmap(nullptr, mapping_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (mapping == MAP_FAILED) {
+    return nullptr;
+  }
+  if (mprotect(mapping, page, PROT_NONE) != 0) {
+    release(mapping, mapping_size);
+    return nullptr;
+  }
+  return mapping;
+#endif
+}
+
+static void start_fiber(void **fake_stack_save, const void *bottom, size_t size) {
+#ifdef __SANITIZE_ADDRESS__
+  __sanitizer_start_switch_fiber(fake_stack_save, bottom, size);
+#else
+  (void)fake_stack_save;
+  (void)bottom;
+  (void)size;
+#endif
+}
+
+static void finish_fiber(void *fake_stack_save) {
+#ifdef __SANITIZE_ADDRESS__
+  __sanitizer_finish_switch_fiber(fake_stack_save, nullptr, nullptr);
+#else
+  (void)fake_stack_save;
+#endif
+}
+
+static void *address_from(uintptr_t value) {
+  uintptr_t bits = value;
+  void *address = nullptr;
+  memcpy((void *)&address, (const void *)&bits, sizeof address);
+  return address;
+}
+
+#ifdef _WIN32
+static int capture_stack_limit() {
+  void *image = GetModuleHandleW(nullptr);
+  if (image == nullptr) {
+    return -1;
+  }
+  unsigned char *base = image;
+  IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)base;
+  if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) {
+    return -1;
+  }
+  IMAGE_NT_HEADERS *headers = (IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
+  if (headers->Signature != IMAGE_NT_SIGNATURE || headers->OptionalHeader.SizeOfStackReserve == 0) {
+    return -1;
+  }
+  scheduler()->stack_limit = headers->OptionalHeader.SizeOfStackReserve;
+  return 0;
+}
+
+static int capture_scheduler_stack() {
+  ULONG_PTR low = 0;
+  ULONG_PTR high = 0;
+  GetCurrentThreadStackLimits(&low, &high);
+  if (high <= low) {
+    return -1;
+  }
+  scheduler()->stack = address_from(low);
+  scheduler()->stack_size = (size_t)(high - low);
+  return 0;
+}
+
+static uintptr_t entry_bits() {
+  uintptr_t bits = 0;
+  void (*function)() = enter;
+  memcpy(&bits, (const void *)&function, sizeof bits);
+  return bits;
+}
+
+static void prepare(struct stc *coroutine, void *stack_top) {
+  alignas(16) CONTEXT current;
+  RtlCaptureContext(&current);
+  coroutine->frame.context = current;
+  coroutine->frame.captured = false;
+  uintptr_t top = (uintptr_t)stack_top & ~((uintptr_t)16 - 1);
+#if defined(_M_ARM64) || defined(__aarch64__)
+  coroutine->frame.context.Sp = top;
+  coroutine->frame.context.Pc = (DWORD64)entry_bits();
+  coroutine->frame.context.Lr = 0;
+#elif defined(_M_X64) || defined(__x86_64__)
+  top -= sizeof(void *);
+  coroutine->frame.context.Rsp = top;
+  coroutine->frame.context.Rip = (DWORD64)entry_bits();
+#else
+#error stc supports Windows x64 and arm64
+#endif
+}
+
+static void swap(struct stc_frame *origin, struct stc_frame *target) {
+  RtlCaptureContext(&origin->context);
+  if (!origin->captured) {
+    origin->captured = true;
+    RtlRestoreContext(&target->context, nullptr);
+    unreachable();
+  }
+  origin->captured = false;
+}
+
+static void swap_from_scheduler(struct stc *target) {
+  swap(&scheduler()->frame, &target->frame);
+}
+
+static void swap_to_scheduler(struct stc *self) {
+  swap(&self->frame, &scheduler()->frame);
+}
+#elifdef __APPLE__
+static int capture_stack_limit() {
+  pthread_attr_t attribute;
+  if (pthread_attr_init(&attribute) != 0) {
+    return -1;
+  }
+  size_t size = 0;
+  int result = pthread_attr_getstacksize(&attribute, &size);
+  pthread_attr_destroy(&attribute);
+  if (result != 0 || size == 0) {
+    return -1;
+  }
+  scheduler()->stack_limit = size;
+  return 0;
+}
+
+static int capture_scheduler_stack() {
+  void *high = pthread_get_stackaddr_np(pthread_self());
+  size_t size = pthread_get_stacksize_np(pthread_self());
+  if (high == nullptr || size == 0) {
+    return -1;
+  }
+  unsigned char *top = high;
+  scheduler()->stack = top - size;
+  scheduler()->stack_size = size;
+  return 0;
+}
+#elifdef __linux__
+static int capture_stack_limit() {
+  struct rlimit limit;
+  if (getrlimit(RLIMIT_STACK, &limit) != 0) {
+    return -1;
+  }
+  if (limit.rlim_cur == RLIM_INFINITY) {
+    scheduler()->stack_limit = default_stack_size;
+    return 0;
+  }
+  scheduler()->stack_limit = limit.rlim_cur;
+  return 0;
+}
+
+static int capture_scheduler_stack() {
+  FILE *maps = fopen("/proc/self/maps", "re");
+  if (maps == nullptr) {
+    return -1;
+  }
+
+  bool found = false;
+  char line[map_line_length];
+  while (fgets(line, map_line_length, maps) != nullptr) {
+    errno = 0;
+    char *end = nullptr;
+    unsigned long low = strtoul(line, &end, hexadecimal);
+    if (end == line || *end != '-' || errno != 0) {
+      continue;
+    }
+    char *high_start = end + 1;
+    errno = 0;
+    unsigned long high = strtoul(high_start, &end, hexadecimal);
+    size_t length = strlen(line);
+    if (end == high_start || errno != 0 || high <= low) {
+      continue;
+    }
+    if (length > 0 && line[length - 1] == '\n') {
+      line[length - 1] = '\0';
+      length--;
+    }
+    size_t mark_length = sizeof "[stack]" - 1;
+    if (length < mark_length || strcmp(line + (length - mark_length), "[stack]") != 0) {
+      continue;
+    }
+    scheduler()->stack = address_from(low);
+    scheduler()->stack_size = high - low;
+    found = true;
+    break;
+  }
+
+  if (fclose(maps) != 0 || !found) {
+    return -1;
+  }
+  return 0;
+}
+#endif
+
+#ifndef _WIN32
+static void prepare(struct stc *coroutine, void *stack_top) {
+  coroutine->stack_pointer = stc_prepare(stack_top, enter);
+}
+
+static void swap_from_scheduler(struct stc *target) {
+  stc_switch(&scheduler()->stack_pointer, &target->stack_pointer);
+}
+
+static void swap_to_scheduler(struct stc *self) {
+  stc_switch(&self->stack_pointer, &scheduler()->stack_pointer);
+}
+#endif
+
+static void switch_from_scheduler(struct stc *target) {
+  scheduler()->current = target;
+  start_fiber(&scheduler()->fake_stack, target->stack, target->stack_size);
+  swap_from_scheduler(target);
+  finish_fiber(scheduler()->fake_stack);
+  scheduler()->current = nullptr;
+}
+
+static void yield_to_scheduler() {
+  struct stc *self = scheduler()->current;
+  start_fiber(&self->fake_stack, scheduler()->stack, scheduler()->stack_size);
+  scheduler()->current = nullptr;
+  swap_to_scheduler(self);
+  finish_fiber(self->fake_stack);
+}
+
+static void finish_to_scheduler() {
+  struct stc *self = scheduler()->current;
+  self->finished = true;
+  start_fiber(nullptr, scheduler()->stack, scheduler()->stack_size);
+  scheduler()->current = nullptr;
+  swap_to_scheduler(self);
+  unreachable();
+}
+
+static void enter() {
+  finish_fiber(nullptr);
+  scheduler()->current->function(scheduler()->current->argument);
+  finish_to_scheduler();
+}
+
+int stc_init() {
+  if (scheduler()->initialized) {
+    unreachable();
+  }
+  if (capture_scheduler_stack() != 0 || capture_stack_limit() != 0) {
+    return -1;
+  }
+  scheduler()->initialized = true;
+  return 0;
+}
+
+struct stc *stc_spawn(void (*function)(void *), void *argument) {
+  if (!scheduler()->initialized || function == nullptr) {
+    unreachable();
+  }
+
+  size_t page = system_page_size();
+  if (page == 0) {
+    return nullptr;
+  }
+  size_t usable = align_up(scheduler()->stack_limit, page);
+  if (usable == 0 || usable > SIZE_MAX - page) {
+    return nullptr;
+  }
+
+  size_t mapping_size = usable + page;
+  void *mapping = create_mapping(mapping_size);
+  if (mapping == nullptr) {
+    return nullptr;
+  }
+
+  struct stc *coroutine = malloc(sizeof(*coroutine));
+  if (coroutine == nullptr) {
+    release(mapping, mapping_size);
+    return nullptr;
+  }
+
+  unsigned char *stack = mapping;
+  stack += page;
+  coroutine->function = function;
+  coroutine->argument = argument;
+  coroutine->mapping = mapping;
+  coroutine->mapping_size = mapping_size;
+  coroutine->stack = stack;
+  coroutine->stack_size = usable;
+  prepare(coroutine, stack + usable);
+  coroutine->next = nullptr;
+  coroutine->fake_stack = nullptr;
+  coroutine->finished = false;
+  enqueue(coroutine);
+  return coroutine;
+}
+
+void stc_yield() {
+  if (scheduler()->current == nullptr) {
+    unreachable();
+  }
+  enqueue(scheduler()->current);
+  yield_to_scheduler();
+}
+
+void stc_run() {
+  if (!scheduler()->initialized || scheduler()->current != nullptr) {
+    unreachable();
+  }
+  for (;;) {
+    struct stc *next = dequeue();
+    if (next == nullptr) {
+      return;
+    }
+    switch_from_scheduler(next);
+    if (next->finished) {
+      destroy(next);
+    }
+  }
+}
