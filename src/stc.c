@@ -223,16 +223,18 @@ static int capture_stack_limit() {
   if (image == nullptr) {
     return -1;
   }
+  IMAGE_DOS_HEADER dos;
+  memcpy(&dos, image, sizeof dos);
+  if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew <= 0) {
+    return -1;
+  }
   unsigned char *base = image;
-  IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)base;
-  if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) {
+  IMAGE_NT_HEADERS headers;
+  memcpy(&headers, base + (size_t)dos.e_lfanew, sizeof headers);
+  if (headers.Signature != IMAGE_NT_SIGNATURE || headers.OptionalHeader.SizeOfStackReserve == 0) {
     return -1;
   }
-  IMAGE_NT_HEADERS *headers = (IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
-  if (headers->Signature != IMAGE_NT_SIGNATURE || headers->OptionalHeader.SizeOfStackReserve == 0) {
-    return -1;
-  }
-  scheduler()->stack_limit = headers->OptionalHeader.SizeOfStackReserve;
+  scheduler()->stack_limit = headers.OptionalHeader.SizeOfStackReserve;
   return 0;
 }
 

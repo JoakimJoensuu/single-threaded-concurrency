@@ -16,6 +16,12 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+if(WIN32 AND CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL 21.0)
+  # clang-cl has no /std:c23, and -clang:-std=c23 loses to the driver's default.
+  set(CMAKE_C23_STANDARD_COMPILE_OPTION "/std:clatest")
+  set(CMAKE_C23_EXTENSION_COMPILE_OPTION "/std:clatest")
+endif()
+
 if(PROJECT_IS_TOP_LEVEL AND NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
   file(REMOVE "${CMAKE_SOURCE_DIR}/compile_commands.json")
   file(CREATE_LINK "${CMAKE_BINARY_DIR}/compile_commands.json"
@@ -23,11 +29,20 @@ if(PROJECT_IS_TOP_LEVEL AND NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
 endif()
 
 add_library(stc_warnings INTERFACE)
-target_compile_options(
-  stc_warnings
-  INTERFACE
-    "$<$<COMPILE_LANGUAGE:C>:-Wall;-Wextra;-Wpedantic;-Werror;-Wconversion;-Wformat=2;-Wmissing-prototypes;-Wshadow;-Wstrict-prototypes>"
-)
+if(WIN32)
+  # clang-cl treats -Wall as /Wall, which enables every warning.
+  target_compile_options(
+    stc_warnings
+    INTERFACE
+      "$<$<COMPILE_LANGUAGE:C>:/W4;-Wpedantic;-Werror;-Wconversion;-Wformat=2;-Wmissing-prototypes;-Wshadow;-Wstrict-prototypes>"
+  )
+else()
+  target_compile_options(
+    stc_warnings
+    INTERFACE
+      "$<$<COMPILE_LANGUAGE:C>:-Wall;-Wextra;-Wpedantic;-Werror;-Wconversion;-Wformat=2;-Wmissing-prototypes;-Wshadow;-Wstrict-prototypes>"
+  )
+endif()
 add_library(stc_sanitize INTERFACE)
 option(STC_SANITIZE "Build with sanitizers" ON)
 if(STC_SANITIZE AND NOT WIN32 AND PROJECT_IS_TOP_LEVEL AND (CMAKE_C_COMPILER_ID MATCHES "Clang" OR CMAKE_C_COMPILER_ID STREQUAL "GNU"))
@@ -59,10 +74,6 @@ else()
 endif()
 target_include_directories(stc PUBLIC include)
 target_compile_features(stc PUBLIC c_std_23)
-if(WIN32)
-  target_compile_options(stc PUBLIC /std:c17 -Wno-pre-c23-compat -Wno-declaration-after-statement
-                                     -Wno-unused-command-line-argument)
-endif()
 target_link_libraries(stc PRIVATE stc_warnings stc_sanitize)
 if(APPLE)
   find_package(Threads REQUIRED)
