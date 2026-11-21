@@ -11,7 +11,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <windows.h>
+#include <Windows.h>
 #elifdef __APPLE__
 #include <pthread.h>
 #include <sys/mman.h>
@@ -208,12 +208,14 @@ static void finish_fiber(void *fake_stack_save) {
 #endif
 }
 
+#if defined(_WIN32) || defined(__linux__)
 static void *address_from(uintptr_t value) {
   uintptr_t bits = value;
   void *address = nullptr;
   memcpy((void *)&address, (const void *)&bits, sizeof address);
   return address;
 }
+#endif
 
 #ifdef _WIN32
 static int capture_stack_limit() {

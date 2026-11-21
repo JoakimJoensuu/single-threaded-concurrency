@@ -14,3 +14,11 @@ FetchContent_Declare(
 set(CMAKE_EXPORT_COMPILE_COMMANDS OFF)
 FetchContent_MakeAvailable(cgreen)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+if(WIN32)
+  foreach(cgreen_target cgreen_shared cgreen_static)
+    if(TARGET ${cgreen_target})
+      target_include_directories(
+        ${cgreen_target} PRIVATE ${cgreen_SOURCE_DIR}/include/cgreen/internal/windows_headers)
+    endif()
+  endforeach()
+endif()

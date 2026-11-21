@@ -63,7 +63,8 @@ jobs:
             : > "$RUNNER_TEMP/format.log"
           fi
           if [ -n "$units" ]; then
-            clang-tidy --experimental-custom-checks $units | tee "$RUNNER_TEMP/tidy.log"
+            resource=$(echo /usr/lib/llvm-23/lib/clang/*/include)
+            clang-tidy --experimental-custom-checks --extra-arg="-isystem${resource}" $units | tee "$RUNNER_TEMP/tidy.log"
             tidy=${PIPESTATUS[0]}
           else
             tidy=0
