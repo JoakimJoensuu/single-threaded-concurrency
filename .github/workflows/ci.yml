@@ -20,7 +20,7 @@ jobs:
         id: clang
         with:
           path: ${{ runner.temp }}/clang
-          key: clang-23.1.0-${{ runner.os }}-tidy-format-v3
+          key: clang-23.1.0-${{ runner.os }}-tidy-format-v4
       - if: steps.clang.outputs.cache-hit != 'true'
         id: install
         run: |
@@ -40,12 +40,12 @@ jobs:
             | while read -r lib; do
                 cp -L "$lib" "$dest/lib/"
               done
-          cp -a /usr/lib/llvm-23/lib/clang "$dest/lib/"
+          cp -aL /usr/lib/llvm-23/lib/clang "$dest/lib/"
       - if: steps.install.outcome == 'success'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/clang
-          key: clang-23.1.0-${{ runner.os }}-tidy-format-v3
+          key: clang-23.1.0-${{ runner.os }}-tidy-format-v4
       - run: cmake -B build
       - run: |
           export PATH="${{ runner.temp }}/clang/bin:$PATH"
@@ -64,7 +64,7 @@ jobs:
           fi
           if [ -n "$units" ]; then
             resource=""
-            for dir in "${RUNNER_TEMP}/clang"/lib/clang/*/include /usr/lib/llvm-*/lib/clang/*/include; do
+            for dir in "${RUNNER_TEMP}/clang"/lib/clang/*/include /usr/lib/llvm-23/lib/clang/*/include; do
               if [ -f "$dir/sanitizer/common_interface_defs.h" ]; then
                 resource=$dir
                 break

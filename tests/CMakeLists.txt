@@ -1,3 +1,7 @@
+if(WIN32)
+  return()
+endif()
+
 include(FetchContent)
 enable_language(CXX)
 
@@ -14,17 +18,3 @@ FetchContent_Declare(
 set(CMAKE_EXPORT_COMPILE_COMMANDS OFF)
 FetchContent_MakeAvailable(cgreen)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-if(WIN32)
-  set(cgreen_ssize "${CMAKE_CURRENT_BINARY_DIR}/cgreen_ssize.h")
-  file(
-    WRITE "${cgreen_ssize}"
-    "#include <BaseTsd.h>\n#ifndef _SSIZE_T_DEFINED\ntypedef SSIZE_T ssize_t;\n#define _SSIZE_T_DEFINED\n#endif\n"
-  )
-  foreach(cgreen_target cgreen_shared cgreen_static)
-    if(TARGET ${cgreen_target})
-      target_include_directories(
-        ${cgreen_target} PRIVATE ${cgreen_SOURCE_DIR}/include/cgreen/internal/windows_headers)
-      target_compile_options(${cgreen_target} PRIVATE "/FI${cgreen_ssize}")
-    endif()
-  endforeach()
-endif()
