@@ -64,8 +64,7 @@ static int open_pair(intptr_t ends[2]) {
     return -1;
   }
   WSAEVENT connected = WSACreateEvent();
-  if (connected == WSA_INVALID_EVENT ||
-      WSAEventSelect(listener, connected, FD_ACCEPT) != 0 ||
+  if (connected == WSA_INVALID_EVENT || WSAEventSelect(listener, connected, FD_ACCEPT) != 0 ||
       WSAEventSelect(client, connected, FD_CONNECT) != 0) {
     WSACloseEvent(connected);
     closesocket(client);
