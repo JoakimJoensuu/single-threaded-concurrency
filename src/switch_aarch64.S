@@ -1,27 +1,27 @@
 #if defined(__APPLE__)
-.macro stc_begin name
+.macro begin_function name
 .globl _\name
 .private_extern _\name
 _\name:
 .endm
-.macro stc_end name
+.macro end_function name
 .endm
 #else
 .section .note.GNU-stack, "", %progbits
-.macro stc_begin name
+.macro begin_function name
 .globl \name
 .hidden \name
 .type \name, %function
 \name:
 bti c
 .endm
-.macro stc_end name
+.macro end_function name
 .size \name, .-\name
 .endm
 #endif
 
 .text
-stc_begin stc_swap_stacks
+begin_function swap_stacks
 	stp x29, x30, [sp, #-16]!
 	stp x27, x28, [sp, #-16]!
 	stp x25, x26, [sp, #-16]!
@@ -47,9 +47,9 @@ stc_begin stc_swap_stacks
 	ldp x27, x28, [sp], #16
 	ldp x29, x30, [sp], #16
 	ret
-stc_end stc_swap_stacks
+end_function swap_stacks
 
-stc_begin stc_prepare_entry
+begin_function prepare_entry
 	sub x0, x0, #160
 	stp xzr, xzr, [x0, #0]
 	stp xzr, xzr, [x0, #16]
@@ -62,4 +62,4 @@ stc_begin stc_prepare_entry
 	stp xzr, xzr, [x0, #128]
 	stp xzr, x1, [x0, #144]
 	ret
-stc_end stc_prepare_entry
+end_function prepare_entry

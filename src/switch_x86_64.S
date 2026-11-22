@@ -1,28 +1,28 @@
 #if defined(__APPLE__)
-.macro stc_begin name
+.macro begin_function name
 .globl _\name
 .private_extern _\name
 _\name:
 .endm
-.macro stc_end name
+.macro end_function name
 .endm
 #else
 #include <cet.h>
 .section .note.GNU-stack, "", @progbits
-.macro stc_begin name
+.macro begin_function name
 .globl \name
 .hidden \name
 .type \name, @function
 \name:
 _CET_ENDBR
 .endm
-.macro stc_end name
+.macro end_function name
 .size \name, .-\name
 .endm
 #endif
 
 .text
-stc_begin stc_swap_stacks
+begin_function swap_stacks
 	push %rbp
 	push %rbx
 	push %r12
@@ -38,9 +38,9 @@ stc_begin stc_swap_stacks
 	pop %rbx
 	pop %rbp
 	ret
-stc_end stc_swap_stacks
+end_function swap_stacks
 
-stc_begin stc_prepare_entry
+begin_function prepare_entry
 	sub $64, %rdi
 	xor %eax, %eax
 	mov %rax, (%rdi)
@@ -53,4 +53,4 @@ stc_begin stc_prepare_entry
 	mov %rax, 56(%rdi)
 	mov %rdi, %rax
 	ret
-stc_end stc_prepare_entry
+end_function prepare_entry
