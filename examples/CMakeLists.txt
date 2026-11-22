@@ -13,6 +13,9 @@ if(NOT WIN32)
   target_compile_definitions(watch PRIVATE _POSIX_C_SOURCE=200809L)
 endif()
 
+add_executable(timer timer.c)
+target_link_libraries(timer PRIVATE stc stc_warnings stc_sanitize)
+
 add_executable(stop stop.c)
 target_link_libraries(stop PRIVATE stc stc_warnings stc_sanitize)
 
@@ -29,4 +32,5 @@ if(STC_TESTS)
   add_test(NAME watch COMMAND watch)
   add_test(NAME read COMMAND read)
   add_test(NAME stop COMMAND stop)
+  add_test(NAME timer COMMAND timer)
 endif()

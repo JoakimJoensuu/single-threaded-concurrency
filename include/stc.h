@@ -6,6 +6,7 @@
 
 struct stc_coroutine;
 struct stc_watcher;
+struct stc_timer;
 
 enum stc_readiness : unsigned {
   stc_readable     = 0x001,
@@ -28,7 +29,7 @@ enum stc_readiness : unsigned {
 /** @return 0, or -1 if setup fails. */
 int stc_initialize();
 
-/** Run until every coroutine has finished and no watcher remains. */
+/** Run until every coroutine has finished and no watcher or timer remains. */
 void stc_run();
 
 /**
@@ -104,6 +105,26 @@ void stc_modify(struct stc_watcher *watcher, unsigned readiness);
 
 /** Stop a watcher. The handle is then invalid. */
 void stc_unwatch(struct stc_watcher *watcher);
+
+/**
+ * Run function once after a duration in nanoseconds.
+ * Zero runs on the next turn. The function returns before another coroutine
+ * runs, and it must not wait. cleanup runs when the timer fires or is stopped.
+ * @return The timer, or nullptr if it cannot be stored.
+ */
+struct stc_timer *stc_after(uint64_t nanoseconds, void (*function)(void *argument),
+                            void (*cleanup)(void *argument), void *argument);
+
+/**
+ * Run function every duration until stc_untimer. Zero is a programming error.
+ * The function returns before another coroutine runs, and it must not wait.
+ * @return The timer, or nullptr if it cannot be stored.
+ */
+struct stc_timer *stc_every(uint64_t nanoseconds, void (*function)(void *argument),
+                            void (*cleanup)(void *argument), void *argument);
+
+/** Stop a timer. The handle is then invalid. */
+void stc_untimer(struct stc_timer *timer);
 
 /**
  * Read once the descriptor can return bytes. A short read is returned.
