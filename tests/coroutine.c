@@ -15,6 +15,8 @@
 #include <unistd.h>
 #endif
 
+#include <errno.h>
+
 #include <cgreen/assertions.h>
 #include <cgreen/constraint_syntax_helpers.h>
 #include <cgreen/reporter.h>
@@ -28,6 +30,7 @@ enum {
   step_count                  = 3,
   trace_capacity              = 6,
   nanoseconds_per_millisecond = 1000000,
+  pause_milliseconds          = 20,
 };
 
 struct trace {
@@ -854,6 +857,136 @@ Ensure(kill_of_a_parked_reader_does_not_resume) {
   close_pair();
 }
 
+static int was_canceled(int result) {
+#ifdef ECANCELED
+  return result == -1 && errno == ECANCELED ? 1 : 0;
+#else
+  return result == -1 ? 1 : 0;
+#endif
+}
+
+static void sleep_until_stopped(void *argument) {
+  (void)argument;
+  remember(was_canceled(stc_sleep(pause_milliseconds * 1ULL * nanoseconds_per_millisecond)) != 0
+               ? "canceled"
+               : "slept");
+}
+
+static void stop_the_run(void *argument) {
+  (void)argument;
+  remember(stc_stopping() == 0 ? "running" : "already");
+  stc_stop();
+  remember(stc_stopping() == 1 ? "stopping" : "missed");
+}
+
+Ensure(stop_cancels_a_parked_sleep) {
+  require_initialize();
+  assert_that(stc_submit(sleep_until_stopped, nullptr), is_non_null);
+  assert_that(stc_submit(stop_the_run, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"running", "stopping", "canceled"};
+  expect(names, 3);
+  assert_that(stc_stopping(), is_equal_to(0));
+}
+
+static void sleep_after_stop(void *argument) {
+  (void)argument;
+  stc_stop();
+  remember(was_canceled(stc_sleep(pause_milliseconds * 1ULL * nanoseconds_per_millisecond)) != 0
+               ? "canceled"
+               : "slept");
+}
+
+Ensure(stop_rejects_a_new_sleep) {
+  require_initialize();
+  assert_that(stc_submit(sleep_after_stop, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"canceled"};
+  expect(names, 1);
+}
+
+static void stop_then_yield(void *argument) {
+  (void)argument;
+  stc_stop();
+  remember("stopped");
+  stc_yield();
+  remember("resumed");
+}
+
+Ensure(yield_still_switches_after_stop) {
+  require_initialize();
+  assert_that(stc_submit(stop_then_yield, nullptr), is_non_null);
+  assert_that(stc_submit(record_once, "other"), is_non_null);
+  stc_run();
+  const char *names[] = {"stopped", "other", "resumed"};
+  expect(names, 3);
+}
+
+static void read_until_stopped(void *argument) {
+  (void)argument;
+  char byte = 0;
+  intptr_t count = stc_yield_read(fixture()->readable_end, &byte, 1);
+  remember(was_canceled((int)count) != 0 ? "canceled" : "read");
+}
+
+Ensure(stop_cancels_a_parked_read) {
+  require_initialize();
+  assert_that(open_pair(), is_equal_to(0));
+  assert_that(stc_submit(read_until_stopped, nullptr), is_non_null);
+  assert_that(stc_submit(stop_the_run, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"running", "stopping", "canceled"};
+  expect(names, 3);
+  close_pair();
+}
+
+static void watch_after_stop(unsigned readiness, void *argument) {
+  (void)readiness;
+  (void)argument;
+  remember("watch");
+  stc_unwatch(fixture()->watcher);
+}
+
+static void stop_without_waiting(void *argument) {
+  (void)argument;
+  stc_stop();
+  remember("stopped");
+}
+
+Ensure(a_watcher_still_runs_after_stop) {
+  require_initialize();
+  assert_that(open_pair(), is_equal_to(0));
+  assert_that(send_byte(), is_equal_to(0));
+  fixture()->watcher =
+      stc_watch(fixture()->readable_end, stc_readable, watch_after_stop, nullptr, nullptr);
+  assert_that(fixture()->watcher, is_non_null);
+  assert_that(stc_submit(stop_without_waiting, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"stopped", "watch"};
+  expect(names, 2);
+  close_pair();
+}
+
+struct self_check {
+  struct stc_coroutine *coroutine;
+};
+
+static void remember_self(void *argument) {
+  struct self_check *check = argument;
+  remember(stc_self() == check->coroutine ? "self" : "other");
+}
+
+Ensure(self_is_the_running_coroutine) {
+  require_initialize();
+  struct self_check check = {nullptr};
+  check.coroutine = stc_submit(remember_self, &check);
+  assert_that(check.coroutine, is_non_null);
+  stc_run();
+  const char *names[] = {"self"};
+  expect(names, 1);
+  assert_that(stc_self(), is_null);
+}
+
 #ifdef _WIN32
 /* cgreen's test process does not inherit SystemRoot, which Winsock requires. */
 static void ensure_system_root(void) {
@@ -904,6 +1037,12 @@ int main() {
   add_test(suite, yield_accept_connect_and_transfer_a_byte);
   add_test(suite, yield_poll_reports_the_readable_descriptor);
   add_test(suite, kill_of_a_parked_reader_does_not_resume);
+  add_test(suite, stop_cancels_a_parked_sleep);
+  add_test(suite, stop_rejects_a_new_sleep);
+  add_test(suite, yield_still_switches_after_stop);
+  add_test(suite, stop_cancels_a_parked_read);
+  add_test(suite, a_watcher_still_runs_after_stop);
+  add_test(suite, self_is_the_running_coroutine);
   auto reporter = create_text_reporter();
   int result = run_test_suite(suite, reporter);
   destroy_test_suite(suite);
