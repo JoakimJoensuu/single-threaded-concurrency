@@ -304,24 +304,40 @@ static int open_pair() {
     closesocket(listener);
     return -1;
   }
-  u_long nonblocking = 1;
-  /* FIONBIO expands through a size_t-to-long conversion. */
-  ioctlsocket(client, (long)0x8004667EU, &nonblocking);
+  WSAEVENT connected = WSACreateEvent();
+  if (connected == WSA_INVALID_EVENT ||
+      WSAEventSelect(listener, connected, FD_ACCEPT) != 0 ||
+      WSAEventSelect(client, connected, FD_CONNECT) != 0) {
+    WSACloseEvent(connected);
+    closesocket(client);
+    closesocket(listener);
+    return -1;
+  }
   if (connect(client, (struct sockaddr *)&address, sizeof address) != 0 &&
       WSAGetLastError() != WSAEWOULDBLOCK) {
+    WSACloseEvent(connected);
+    closesocket(client);
+    closesocket(listener);
+    return -1;
+  }
+  if (WaitForSingleObject(connected, 2000) != WAIT_OBJECT_0) {
+    WSACloseEvent(connected);
     closesocket(client);
     closesocket(listener);
     return -1;
   }
   SOCKET server = accept(listener, nullptr, nullptr);
+  WSAEventSelect(listener, nullptr, 0);
+  WSAEventSelect(client, nullptr, 0);
+  if (server != INVALID_SOCKET) {
+    WSAEventSelect(server, nullptr, 0);
+  }
+  WSACloseEvent(connected);
   closesocket(listener);
   if (server == INVALID_SOCKET) {
     closesocket(client);
     return -1;
   }
-  nonblocking = 0;
-  ioctlsocket(client, (long)0x8004667EU, &nonblocking);
-  ioctlsocket(server, (long)0x8004667EU, &nonblocking);
   fixture()->readable_end = (intptr_t)(uintptr_t)server;
   fixture()->writable_end = (intptr_t)(uintptr_t)client;
   return 0;
