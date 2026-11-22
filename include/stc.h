@@ -33,9 +33,9 @@ int stc_initialize();
 void stc_run();
 
 /**
- * Fail parked waits for the rest of this run.
+ * Fail parked sleeps and descriptor waits for the rest of this run.
  * A parked sleep or descriptor wait returns -1 and sets errno to ECANCELED.
- * A wait started after this does the same without blocking.
+ * A sleep or descriptor wait started after this does the same without blocking.
  * stc_yield still yields. Watchers keep running.
  */
 void stc_stop();
@@ -83,6 +83,11 @@ int stc_defer(void (*function)(void *), void *argument);
  * The rest of its function does not run, and the handle is then invalid.
  */
 void stc_kill(struct stc_coroutine *coroutine);
+
+/**
+ * Park until the coroutine finishes or is killed. The handle is then invalid.
+ */
+void stc_join(struct stc_coroutine *coroutine);
 
 /**
  * Run function for the requested readiness. Combine conditions such as

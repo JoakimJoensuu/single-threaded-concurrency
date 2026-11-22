@@ -65,6 +65,9 @@ struct stc_coroutine {
   void *fake_stack;
   struct io_park *park;
   struct stc_coroutine *park_next;
+  struct stc_coroutine *join_head;
+  struct stc_coroutine *join_next;
+  struct stc_coroutine *joining;
   uint64_t deadline;
   uint32_t sleep_index;
   bool entered;
@@ -125,6 +128,7 @@ struct scheduler {
   uint32_t timer_count;
   uint32_t timer_capacity;
   uint32_t watcher_count;
+  uint32_t join_count;
   bool running;
   bool running_defers;
   bool stopping;
@@ -179,6 +183,9 @@ static void free_deferrals(struct stc_coroutine *coroutine) {
 }
 
 static void destroy_coroutine(struct stc_coroutine *coroutine) {
+  if (coroutine->join_head != nullptr || coroutine->joining != nullptr) {
+    unreachable();
+  }
   free_deferrals(coroutine);
   release_stack(coroutine->mapping, coroutine->mapping_size);
   free(coroutine);
@@ -246,9 +253,53 @@ static void yield_to_scheduler() {
   resume_stack_tracking(self->fake_stack);
 }
 
+static void unlink_joiner(struct stc_coroutine *joiner) {
+  struct stc_coroutine *target = joiner->joining;
+  if (target == nullptr) {
+    return;
+  }
+  struct stc_coroutine **link = &target->join_head;
+  while (*link != nullptr) {
+    if (*link == joiner) {
+      *link = joiner->join_next;
+      joiner->join_next = nullptr;
+      joiner->joining = nullptr;
+      if (scheduler()->join_count == 0) {
+        unreachable();
+      }
+      scheduler()->join_count--;
+      return;
+    }
+    link = &(*link)->join_next;
+  }
+  unreachable();
+}
+
+static void wake_joiners(struct stc_coroutine *coroutine) {
+  while (coroutine->join_head != nullptr) {
+    struct stc_coroutine *joiner = coroutine->join_head;
+    coroutine->join_head = joiner->join_next;
+    joiner->join_next = nullptr;
+    joiner->joining = nullptr;
+    if (scheduler()->join_count == 0) {
+      unreachable();
+    }
+    scheduler()->join_count--;
+    if (joiner != scheduler()->current) {
+      enqueue_coroutine(joiner);
+    }
+  }
+}
+
+static void detach_join(struct stc_coroutine *coroutine) {
+  unlink_joiner(coroutine);
+  wake_joiners(coroutine);
+}
+
 [[noreturn]] static void finish_to_scheduler() {
   struct stc_coroutine *self = scheduler()->current;
   self->finished = true;
+  detach_join(self);
   note_stack_switch(nullptr, scheduler()->stack, scheduler()->stack_size);
   scheduler()->current = nullptr;
   swap_to_scheduler(self);
@@ -615,6 +666,9 @@ struct stc_coroutine *stc_submit(void (*function)(void *), void *argument) {
   coroutine->fake_stack = nullptr;
   coroutine->park = nullptr;
   coroutine->park_next = nullptr;
+  coroutine->join_head = nullptr;
+  coroutine->join_next = nullptr;
+  coroutine->joining = nullptr;
   coroutine->sleep_index = 0;
   coroutine->entered = false;
   coroutine->finished = false;
@@ -786,6 +840,7 @@ void stc_kill(struct stc_coroutine *coroutine) {
     coroutine->listed = false;
   }
   if (!coroutine->entered) {
+    detach_join(coroutine);
     destroy_coroutine(coroutine);
     return;
   }
@@ -801,7 +856,27 @@ void stc_kill(struct stc_coroutine *coroutine) {
   resume_stack_tracking(killer->fake_stack);
   scheduler()->current = killer;
   scheduler()->resumer = nullptr;
+  detach_join(coroutine);
   destroy_coroutine(coroutine);
+}
+
+void stc_join(struct stc_coroutine *coroutine) {
+  struct stc_coroutine *self = scheduler()->current;
+  if (self == nullptr || scheduler()->running_defers || coroutine == nullptr || coroutine == self) {
+    unreachable();
+  }
+  self->joining = coroutine;
+  self->join_next = nullptr;
+  struct stc_coroutine **link = &coroutine->join_head;
+  while (*link != nullptr) {
+    link = &(*link)->join_next;
+  }
+  *link = self;
+  if (scheduler()->join_count == UINT32_MAX) {
+    unreachable();
+  }
+  scheduler()->join_count++;
+  yield_to_scheduler();
 }
 
 static unsigned event_mask() {
@@ -1498,6 +1573,17 @@ static void run_timer(struct stc_timer *timer) {
   }
 }
 
+static bool run_can_return() {
+  if (scheduler()->sleep_count != 0 || scheduler()->watcher_count != 0 ||
+      scheduler()->timer_count != 0) {
+    return false;
+  }
+  if (scheduler()->join_count != 0) {
+    unreachable();
+  }
+  return true;
+}
+
 void stc_run() {
   if (!scheduler()->initialized || scheduler()->current != nullptr) {
     unreachable();
@@ -1515,8 +1601,7 @@ void stc_run() {
     }
     struct ready *next = dequeue_ready();
     if (next == nullptr) {
-      if (scheduler()->sleep_count == 0 && scheduler()->watcher_count == 0 &&
-          scheduler()->timer_count == 0) {
+      if (run_can_return()) {
         break;
       }
       continue;

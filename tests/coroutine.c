@@ -1238,6 +1238,154 @@ Ensure(a_timer_runs_during_a_timed_read) {
   close_pair();
 }
 
+static void yield_then_finish(void *argument) {
+  (void)argument;
+  remember("work");
+  stc_yield();
+  remember("done");
+}
+
+static void join_worker(void *argument) {
+  struct stc_coroutine *worker = argument;
+  remember("waiting");
+  stc_join(worker);
+  remember("joined");
+}
+
+Ensure(join_waits_until_the_coroutine_finishes) {
+  require_initialize();
+  struct stc_coroutine *worker = stc_submit(yield_then_finish, nullptr);
+  assert_that(worker, is_non_null);
+  assert_that(stc_submit(join_worker, worker), is_non_null);
+  stc_run();
+  const char *names[] = {"work", "waiting", "done", "joined"};
+  expect(names, 4);
+}
+
+static void submit_then_join(void *argument) {
+  (void)argument;
+  struct stc_coroutine *worker = stc_submit(record_once, "done");
+  assert_that(worker, is_non_null);
+  remember("waiting");
+  stc_join(worker);
+  remember("joined");
+}
+
+Ensure(join_waits_for_a_queued_coroutine) {
+  require_initialize();
+  assert_that(stc_submit(submit_then_join, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"waiting", "done", "joined"};
+  expect(names, 3);
+}
+
+struct join_request {
+  struct stc_coroutine *coroutine;
+  const char *waiting;
+  const char *joined;
+};
+
+static void join_named(void *argument) {
+  struct join_request *request = argument;
+  remember(request->waiting);
+  stc_join(request->coroutine);
+  remember(request->joined);
+}
+
+Ensure(join_wakes_every_waiter) {
+  require_initialize();
+  struct stc_coroutine *worker = stc_submit(yield_then_finish, nullptr);
+  assert_that(worker, is_non_null);
+  struct join_request first = {worker, "first", "first-joined"};
+  struct join_request second = {worker, "second", "second-joined"};
+  assert_that(stc_submit(join_named, &first), is_non_null);
+  assert_that(stc_submit(join_named, &second), is_non_null);
+  stc_run();
+  const char *names[] = {"work", "first", "second", "done", "first-joined", "second-joined"};
+  expect(names, (int)(sizeof(names) / sizeof(names[0])));
+}
+
+static void yield_for_kill(void *argument) {
+  (void)argument;
+  assert_that(stc_defer(remember_argument, "defer"), is_equal_to(0));
+  remember("before");
+  stc_yield();
+  remember("after");
+}
+
+static void kill_joined(void *argument) {
+  struct target *target = argument;
+  stc_kill(target->coroutine);
+  remember("killed");
+}
+
+Ensure(kill_wakes_a_joiner) {
+  require_initialize();
+  struct target target = {nullptr};
+  target.coroutine = stc_submit(yield_for_kill, nullptr);
+  assert_that(target.coroutine, is_non_null);
+  assert_that(stc_submit(join_worker, target.coroutine), is_non_null);
+  assert_that(stc_submit(kill_joined, &target), is_non_null);
+  stc_run();
+  const char *names[] = {"before", "waiting", "defer", "killed", "joined"};
+  expect(names, (int)(sizeof(names) / sizeof(names[0])));
+}
+
+struct joined_worker {
+  struct stc_coroutine *worker;
+};
+
+static void kill_after_yield(void *argument) {
+  struct joined_worker *joined = argument;
+  stc_yield();
+  stc_kill(joined->worker);
+  remember("killed");
+}
+
+static void submit_join_and_wait(void *argument) {
+  struct joined_worker *joined = argument;
+  joined->worker = stc_submit(record_ran, nullptr);
+  assert_that(joined->worker, is_non_null);
+  remember("waiting");
+  stc_join(joined->worker);
+  remember("joined");
+}
+
+Ensure(kill_before_start_wakes_a_joiner) {
+  require_initialize();
+  struct joined_worker joined = {nullptr};
+  assert_that(stc_submit(kill_after_yield, &joined), is_non_null);
+  assert_that(stc_submit(submit_join_and_wait, &joined), is_non_null);
+  stc_run();
+  const char *names[] = {"waiting", "killed", "joined"};
+  expect(names, 3);
+}
+
+static void sleep_until_canceled(void *argument) {
+  (void)argument;
+  remember("working");
+  remember(was_canceled(stc_sleep(pause_milliseconds * 1ULL * nanoseconds_per_millisecond)) != 0
+               ? "canceled"
+               : "slept");
+}
+
+static void remember_stop(void *argument) {
+  (void)argument;
+  stc_stop();
+  remember("stopping");
+}
+
+Ensure(stop_leaves_a_join_until_the_coroutine_finishes) {
+  require_initialize();
+  struct stc_coroutine *worker = stc_submit(sleep_until_canceled, nullptr);
+  assert_that(worker, is_non_null);
+  assert_that(stc_submit(join_worker, worker), is_non_null);
+  assert_that(stc_submit(remember_stop, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"working", "waiting", "stopping", "canceled", "joined"};
+  expect(names, (int)(sizeof(names) / sizeof(names[0])));
+}
+
 #ifdef _WIN32
 /* cgreen's test process does not inherit SystemRoot, which Winsock requires. */
 static void ensure_system_root(void) {
@@ -1307,6 +1455,12 @@ int main() {
   add_test(suite, yield_write_for_returns_when_the_socket_is_writable);
   add_test(suite, yield_poll_for_returns_a_waiting_descriptor);
   add_test(suite, a_timer_runs_during_a_timed_read);
+  add_test(suite, join_waits_until_the_coroutine_finishes);
+  add_test(suite, join_waits_for_a_queued_coroutine);
+  add_test(suite, join_wakes_every_waiter);
+  add_test(suite, kill_wakes_a_joiner);
+  add_test(suite, kill_before_start_wakes_a_joiner);
+  add_test(suite, stop_leaves_a_join_until_the_coroutine_finishes);
   auto reporter = create_text_reporter();
   int result = run_test_suite(suite, reporter);
   destroy_test_suite(suite);
