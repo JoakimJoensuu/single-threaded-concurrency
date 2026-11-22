@@ -35,10 +35,10 @@ void stc_run();
 
 /**
  * Fail parked sleeps, descriptor waits, and queue waits for the rest of this run.
- * A parked sleep, descriptor wait, or queue push or pull returns -1 and sets errno to ECANCELED.
- * A sleep, descriptor wait, or queue push or pull started after this does the same without
- * blocking. A pull of a value already stored still returns it. stc_yield still yields. Watchers
- * keep running.
+ * A parked sleep, descriptor wait, queue push or pull, or timed join returns -1 and sets errno
+ * to ECANCELED. A sleep, descriptor wait, queue push or pull, or timed join started after this
+ * does the same without blocking. A pull of a value already stored still returns it.
+ * stc_yield still yields. Watchers keep running.
  */
 void stc_stop();
 
@@ -92,6 +92,13 @@ void stc_kill(struct stc_coroutine *coroutine);
 void stc_join(struct stc_coroutine *coroutine);
 
 /**
+ * Park until the coroutine finishes or is killed, waiting up to nanoseconds.
+ * Zero does not block. The time running out leaves it running and sets errno to ETIMEDOUT.
+ * @return 0, or -1 if the time runs out or the run is stopping.
+ */
+int stc_join_for(struct stc_coroutine *coroutine, uint64_t nanoseconds);
+
+/**
  * @return The queue, or nullptr if it cannot be stored.
  */
 struct stc_queue *stc_queue();
@@ -105,12 +112,27 @@ struct stc_queue *stc_queue();
 int stc_push(struct stc_queue *queue, void *value);
 
 /**
+ * Store a value, waiting up to nanoseconds while the queue is at its limit.
+ * Zero does not block. The time running out sets errno to ETIMEDOUT.
+ * @return 0, or -1 if it cannot be stored.
+ */
+int stc_push_for(struct stc_queue *queue, void *value, uint64_t nanoseconds);
+
+/**
  * Take the next value. Parks while the queue is empty.
  * A value already stored is returned even after stc_stop.
  * @return 0, or -1 if the queue is closed and empty or the run is stopping.
  * A closed queue sets errno to EPIPE. Stopping sets errno to ECANCELED.
  */
 int stc_pull(struct stc_queue *queue, void **value);
+
+/**
+ * Take the next value, waiting up to nanoseconds while the queue is empty.
+ * Zero does not block. The time running out sets errno to ETIMEDOUT.
+ * A value already stored is returned even after stc_stop.
+ * @return 0, or -1 if the queue is closed and empty, the time runs out, or the run is stopping.
+ */
+int stc_pull_for(struct stc_queue *queue, void **value, uint64_t nanoseconds);
 
 /**
  * Store at most count values. Zero parks a push until a pull takes the value.

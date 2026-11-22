@@ -267,6 +267,8 @@ static void yield_to_scheduler() {
   resume_stack_tracking(self->fake_stack);
 }
 
+static void clear_wait_deadline(struct stc_coroutine *coroutine);
+
 static void unlink_joiner(struct stc_coroutine *joiner) {
   struct stc_coroutine *target = joiner->joining;
   if (target == nullptr) {
@@ -299,6 +301,7 @@ static void wake_joiners(struct stc_coroutine *coroutine) {
       unreachable();
     }
     scheduler()->join_count--;
+    clear_wait_deadline(joiner);
     if (joiner != scheduler()->current) {
       enqueue_coroutine(joiner);
     }
@@ -609,11 +612,23 @@ static int arm_earliest() {
   return arm_timer(&scheduler()->platform, deadline);
 }
 
+static void clear_wait_deadline(struct stc_coroutine *coroutine) {
+  if (coroutine->sleep_index == 0) {
+    return;
+  }
+  bool root = coroutine->sleep_index == 1;
+  sleep_remove(coroutine);
+  if (root) {
+    rearm_timer();
+  }
+}
+
 static void wake_due() {
   uint64_t now = monotonic_now();
   while (scheduler()->sleep_count > 0 && scheduler()->sleep_heap[1]->deadline <= now) {
     struct stc_coroutine *coroutine = sleep_pop();
-    if (coroutine->park != nullptr && !coroutine->park->resumed) {
+    if ((coroutine->park != nullptr && !coroutine->park->resumed) ||
+        coroutine->joining != nullptr || coroutine->queue_wait != nullptr) {
       coroutine->timed_out = true;
     }
     enqueue_coroutine(coroutine);
@@ -884,23 +899,10 @@ void stc_kill(struct stc_coroutine *coroutine) {
   destroy_coroutine(coroutine);
 }
 
+static int join_until(struct stc_coroutine *coroutine, const uint64_t *deadline);
+
 void stc_join(struct stc_coroutine *coroutine) {
-  struct stc_coroutine *self = scheduler()->current;
-  if (self == nullptr || scheduler()->running_defers || coroutine == nullptr || coroutine == self) {
-    unreachable();
-  }
-  self->joining = coroutine;
-  self->join_next = nullptr;
-  struct stc_coroutine **link = &coroutine->join_head;
-  while (*link != nullptr) {
-    link = &(*link)->join_next;
-  }
-  *link = self;
-  if (scheduler()->join_count == UINT32_MAX) {
-    unreachable();
-  }
-  scheduler()->join_count++;
-  yield_to_scheduler();
+  (void)join_until(coroutine, nullptr);
 }
 
 static unsigned event_mask() {
@@ -1234,6 +1236,63 @@ static int arm_park_deadline(struct stc_coroutine *self, const uint64_t *deadlin
     return -1;
   }
   return 0;
+}
+
+static int join_until(struct stc_coroutine *coroutine, const uint64_t *deadline) {
+  struct stc_coroutine *self = scheduler()->current;
+  if (self == nullptr || scheduler()->running_defers || coroutine == nullptr || coroutine == self) {
+    unreachable();
+  }
+  self->joining = coroutine;
+  self->join_next = nullptr;
+  struct stc_coroutine **link = &coroutine->join_head;
+  while (*link != nullptr) {
+    link = &(*link)->join_next;
+  }
+  *link = self;
+  if (scheduler()->join_count == UINT32_MAX) {
+    unreachable();
+  }
+  scheduler()->join_count++;
+  if (deadline != nullptr && arm_park_deadline(self, deadline) != 0) {
+    unlink_joiner(self);
+    return -1;
+  }
+  yield_to_scheduler();
+  if (wait_canceled(self) != 0) {
+    self->timed_out = false;
+    clear_wait_deadline(self);
+    if (self->joining != nullptr) {
+      unlink_joiner(self);
+    }
+    return -1;
+  }
+  if (self->joining == nullptr) {
+    self->timed_out = false;
+    clear_wait_deadline(self);
+    return 0;
+  }
+  bool timed_out = self->timed_out;
+  self->timed_out = false;
+  clear_wait_deadline(self);
+  if (!timed_out) {
+    unreachable();
+  }
+  unlink_joiner(self);
+  errno = ETIMEDOUT;
+  return -1;
+}
+
+int stc_join_for(struct stc_coroutine *coroutine, uint64_t nanoseconds) {
+  uint64_t deadline = 0;
+  struct stc_coroutine *self = scheduler()->current;
+  if (self == nullptr || scheduler()->running_defers || coroutine == nullptr || coroutine == self) {
+    unreachable();
+  }
+  if (absolute_deadline(nanoseconds, &deadline) != 0) {
+    return -1;
+  }
+  return join_until(coroutine, &deadline);
 }
 
 static int park_for(intptr_t descriptor, unsigned readiness, const uint64_t *deadline) {
@@ -1629,6 +1688,7 @@ static struct stc_coroutine *take_waiter(struct stc_coroutine **head) {
     unreachable();
   }
   scheduler()->queue_count--;
+  clear_wait_deadline(coroutine);
   return coroutine;
 }
 
@@ -1647,6 +1707,7 @@ static void leave_queue(struct stc_coroutine *coroutine) {
         unreachable();
       }
       scheduler()->queue_count--;
+      clear_wait_deadline(coroutine);
       return;
     }
     link = &(*link)->queue_next;
@@ -1761,8 +1822,8 @@ static bool hand_to_puller(struct stc_queue *queue, void *value) {
   return true;
 }
 
-static void park_on_queue(struct stc_queue *queue, struct stc_coroutine *self, bool pushing,
-                          void *value) {
+static int park_on_queue(struct stc_queue *queue, struct stc_coroutine *self, bool pushing,
+                         void *value, const uint64_t *deadline) {
   if (scheduler()->queue_count == UINT32_MAX) {
     unreachable();
   }
@@ -1772,7 +1833,12 @@ static void park_on_queue(struct stc_queue *queue, struct stc_coroutine *self, b
   self->accepted = false;
   append_waiter(pushing ? &queue->pushers : &queue->pullers, self);
   scheduler()->queue_count++;
+  if (deadline != nullptr && arm_park_deadline(self, deadline) != 0) {
+    leave_queue(self);
+    return -1;
+  }
   yield_to_scheduler();
+  return 0;
 }
 
 struct stc_queue *stc_queue() {
@@ -1788,37 +1854,66 @@ struct stc_queue *stc_queue() {
   return queue;
 }
 
-int stc_push(struct stc_queue *queue, void *value) {
+static int push_until(struct stc_queue *queue, void *value, const uint64_t *deadline) {
   struct stc_coroutine *self = require_current();
   if (queue == nullptr) {
     unreachable();
   }
   for (;;) {
     if (wait_canceled(self) != 0) {
+      self->timed_out = false;
       return -1;
     }
     if (queue->closed) {
+      self->timed_out = false;
       errno = EPIPE;
       return -1;
     }
     if (hand_to_puller(queue, value)) {
+      self->timed_out = false;
       return 0;
     }
     if (room_for_another(queue)) {
       if (store_value(queue, value) != 0) {
         return -1;
       }
+      self->timed_out = false;
       wake_next_pusher(queue);
       return 0;
     }
-    park_on_queue(queue, self, true, value);
+    if (self->timed_out) {
+      self->timed_out = false;
+      leave_queue(self);
+      errno = ETIMEDOUT;
+      return -1;
+    }
+    if (park_on_queue(queue, self, true, value, deadline) != 0) {
+      return -1;
+    }
     if (self->accepted) {
+      self->timed_out = false;
       return 0;
     }
   }
 }
 
-int stc_pull(struct stc_queue *queue, void **value) {
+int stc_push(struct stc_queue *queue, void *value) {
+  return push_until(queue, value, nullptr);
+}
+
+int stc_push_for(struct stc_queue *queue, void *value, uint64_t nanoseconds) {
+  uint64_t deadline = 0;
+  require_current();
+  if (queue == nullptr) {
+    unreachable();
+  }
+  if (absolute_deadline(nanoseconds, &deadline) != 0) {
+    return -1;
+  }
+  return push_until(queue, value, &deadline);
+}
+
+static int pull_until(struct stc_queue *queue, void **value, const uint64_t *deadline) {
   struct stc_coroutine *self = require_current();
   if (queue == nullptr || value == nullptr) {
     unreachable();
@@ -1826,6 +1921,7 @@ int stc_pull(struct stc_queue *queue, void **value) {
   for (;;) {
     if (queue->count > 0) {
       *value = take_stored(queue);
+      self->timed_out = false;
       wake_next_pusher(queue);
       return 0;
     }
@@ -1833,22 +1929,50 @@ int stc_pull(struct stc_queue *queue, void **value) {
       struct stc_coroutine *pusher = take_waiter(&queue->pushers);
       *value = pusher->queue_value;
       pusher->accepted = true;
+      self->timed_out = false;
       enqueue_coroutine(pusher);
       return 0;
     }
     if (wait_canceled(self) != 0) {
+      self->timed_out = false;
       return -1;
     }
     if (queue->closed) {
+      self->timed_out = false;
       errno = EPIPE;
       return -1;
     }
-    park_on_queue(queue, self, false, nullptr);
+    if (self->timed_out) {
+      self->timed_out = false;
+      leave_queue(self);
+      errno = ETIMEDOUT;
+      return -1;
+    }
+    if (park_on_queue(queue, self, false, nullptr, deadline) != 0) {
+      return -1;
+    }
     if (self->accepted) {
       *value = self->queue_value;
+      self->timed_out = false;
       return 0;
     }
   }
+}
+
+int stc_pull(struct stc_queue *queue, void **value) {
+  return pull_until(queue, value, nullptr);
+}
+
+int stc_pull_for(struct stc_queue *queue, void **value, uint64_t nanoseconds) {
+  uint64_t deadline = 0;
+  require_current();
+  if (queue == nullptr || value == nullptr) {
+    unreachable();
+  }
+  if (absolute_deadline(nanoseconds, &deadline) != 0) {
+    return -1;
+  }
+  return pull_until(queue, value, &deadline);
 }
 
 void stc_limit(struct stc_queue *queue, size_t count) {

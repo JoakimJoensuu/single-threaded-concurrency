@@ -1616,6 +1616,181 @@ Ensure(unlimit_wakes_a_parked_push) {
   stc_discard(queue);
 }
 
+static void finish_soon(void *argument) {
+  (void)argument;
+  remember("work");
+}
+
+static void submit_and_join_for(void *argument) {
+  (void)argument;
+  struct stc_coroutine *worker = stc_submit(finish_soon, nullptr);
+  assert_that(worker, is_non_null);
+  remember(stc_join_for(worker, milliseconds(deadline_milliseconds)) == 0 ? "joined" : "timed");
+}
+
+Ensure(join_for_waits_until_the_coroutine_finishes) {
+  require_initialize();
+  assert_that(stc_submit(submit_and_join_for, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"work", "joined"};
+  expect(names, 2);
+}
+
+static void sleep_while_joined(void *argument) {
+  (void)argument;
+  remember("working");
+  assert_that(stc_sleep(milliseconds(deadline_milliseconds)), is_equal_to(0));
+  remember("done");
+}
+
+static void join_briefly(void *argument) {
+  struct stc_coroutine *worker = argument;
+  remember(was_timed_out(stc_join_for(worker, milliseconds(pause_milliseconds))) != 0 ? "timed"
+                                                                                      : "joined");
+}
+
+Ensure(join_for_times_out) {
+  require_initialize();
+  struct stc_coroutine *worker = stc_submit(sleep_while_joined, nullptr);
+  assert_that(worker, is_non_null);
+  assert_that(stc_submit(join_briefly, worker), is_non_null);
+  stc_run();
+  const char *names[] = {"working", "timed", "done"};
+  expect(names, 3);
+}
+
+static void submit_and_join_immediately(void *argument) {
+  (void)argument;
+  struct stc_coroutine *worker = stc_submit(finish_soon, nullptr);
+  assert_that(worker, is_non_null);
+  remember(stc_join_for(worker, milliseconds(0)) == 0 ? "joined" : "timed");
+}
+
+Ensure(join_for_zero_lets_a_queued_coroutine_finish) {
+  require_initialize();
+  assert_that(stc_submit(submit_and_join_immediately, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"work", "joined"};
+  expect(names, 2);
+}
+
+static void sleep_until_the_join_stops(void *argument) {
+  (void)argument;
+  remember("working");
+  stc_sleep(milliseconds(deadline_milliseconds));
+}
+
+static void join_until_stopped(void *argument) {
+  struct stc_coroutine *worker = argument;
+  remember("joining");
+  remember(was_canceled(stc_join_for(worker, milliseconds(deadline_milliseconds))) != 0 ? "canceled"
+                                                                                        : "joined");
+}
+
+Ensure(stop_cancels_a_timed_join) {
+  require_initialize();
+  struct stc_coroutine *worker = stc_submit(sleep_until_the_join_stops, nullptr);
+  assert_that(worker, is_non_null);
+  assert_that(stc_submit(join_until_stopped, worker), is_non_null);
+  assert_that(stc_submit(remember_stop, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"working", "joining", "stopping", "canceled"};
+  expect(names, 4);
+}
+
+static void push_for_nothing(void *argument) {
+  struct stc_queue *queue = argument;
+  stc_limit(queue, 0);
+  remember(was_timed_out(stc_push_for(queue, "held", milliseconds(pause_milliseconds))) != 0
+               ? "timed"
+               : "pushed");
+}
+
+Ensure(push_for_times_out) {
+  require_initialize();
+  struct stc_queue *queue = stc_queue();
+  assert_that(queue, is_non_null);
+  assert_that(stc_submit(push_for_nothing, queue), is_non_null);
+  stc_run();
+  const char *names[] = {"timed"};
+  expect(names, 1);
+  stc_discard(queue);
+}
+
+static void push_kept_value(void *argument) {
+  struct stc_queue *queue = argument;
+  assert_that(stc_push(queue, "kept"), is_equal_to(0));
+}
+
+static void pull_kept_immediately(void *argument) {
+  struct stc_queue *queue = argument;
+  void *value = nullptr;
+  assert_that(stc_pull_for(queue, &value, milliseconds(0)), is_equal_to(0));
+  remember(value);
+}
+
+Ensure(pull_for_returns_a_stored_value) {
+  require_initialize();
+  struct stc_queue *queue = stc_queue();
+  assert_that(queue, is_non_null);
+  assert_that(stc_submit(push_kept_value, queue), is_non_null);
+  assert_that(stc_submit(pull_kept_immediately, queue), is_non_null);
+  stc_run();
+  const char *names[] = {"kept"};
+  expect(names, 1);
+  stc_discard(queue);
+}
+
+static void push_after_a_pause(void *argument) {
+  struct stc_queue *queue = argument;
+  assert_that(stc_sleep(milliseconds(pause_milliseconds)), is_equal_to(0));
+  assert_that(stc_push(queue, "got"), is_equal_to(0));
+  remember("pushed");
+}
+
+static void pull_within_the_deadline(void *argument) {
+  struct stc_queue *queue = argument;
+  void *value = nullptr;
+  if (stc_pull_for(queue, &value, milliseconds(deadline_milliseconds)) == 0) {
+    remember(value);
+    return;
+  }
+  remember("timed");
+}
+
+Ensure(pull_for_waits_until_the_value_arrives) {
+  require_initialize();
+  struct stc_queue *queue = stc_queue();
+  assert_that(queue, is_non_null);
+  assert_that(stc_submit(pull_within_the_deadline, queue), is_non_null);
+  assert_that(stc_submit(push_after_a_pause, queue), is_non_null);
+  stc_run();
+  const char *names[] = {"pushed", "got"};
+  expect(names, 2);
+  stc_discard(queue);
+}
+
+static void pull_for_a_while(void *argument) {
+  struct stc_queue *queue = argument;
+  void *value = nullptr;
+  remember("pulling");
+  remember(was_canceled(stc_pull_for(queue, &value, milliseconds(deadline_milliseconds))) != 0
+               ? "canceled"
+               : "pulled");
+}
+
+Ensure(stop_cancels_a_timed_pull) {
+  require_initialize();
+  struct stc_queue *queue = stc_queue();
+  assert_that(queue, is_non_null);
+  assert_that(stc_submit(pull_for_a_while, queue), is_non_null);
+  assert_that(stc_submit(remember_stop, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"pulling", "stopping", "canceled"};
+  expect(names, 3);
+  stc_discard(queue);
+}
+
 #ifdef _WIN32
 /* cgreen's test process does not inherit SystemRoot, which Winsock requires. */
 static void ensure_system_root(void) {
@@ -1699,6 +1874,14 @@ int main() {
   add_test(suite, stop_cancels_a_parked_pull);
   add_test(suite, stop_leaves_a_stored_value);
   add_test(suite, unlimit_wakes_a_parked_push);
+  add_test(suite, join_for_waits_until_the_coroutine_finishes);
+  add_test(suite, join_for_times_out);
+  add_test(suite, join_for_zero_lets_a_queued_coroutine_finish);
+  add_test(suite, stop_cancels_a_timed_join);
+  add_test(suite, push_for_times_out);
+  add_test(suite, pull_for_returns_a_stored_value);
+  add_test(suite, pull_for_waits_until_the_value_arrives);
+  add_test(suite, stop_cancels_a_timed_pull);
   auto reporter = create_text_reporter();
   int result = run_test_suite(suite, reporter);
   destroy_test_suite(suite);
