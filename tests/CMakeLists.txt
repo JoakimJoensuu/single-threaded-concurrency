@@ -18,6 +18,9 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 add_executable(test_coroutine coroutine.c)
 target_link_libraries(test_coroutine PRIVATE stc stc_warnings stc_sanitize cgreen_static)
 target_include_directories(test_coroutine SYSTEM PRIVATE ${cgreen_SOURCE_DIR}/include)
+if(NOT WIN32)
+  target_compile_definitions(test_coroutine PRIVATE _POSIX_C_SOURCE=200809L)
+endif()
 if(WIN32)
   # The language check does not match this executable, so clang-cl still
   # compiles coroutine.c as C17. The target's only source is that C file.

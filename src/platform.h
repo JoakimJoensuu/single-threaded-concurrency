@@ -9,13 +9,29 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <winsock2.h>
+
 #include <Windows.h>
 #endif
 
-enum { nanoseconds_per_second = 1000000000 };
+enum {
+  nanoseconds_per_second = 1000000000,
+  ready_batch_capacity   = 64,
+};
 
 struct wait_source {
   bool timer;
+};
+
+struct watch_event {
+  struct wait_source *source;
+  unsigned occurred;
+};
+
+struct watch_request {
+  struct wait_source *source;
+  intptr_t descriptor;
+  unsigned readiness;
 };
 
 #ifdef _WIN32
@@ -28,6 +44,13 @@ struct platform_state {
   struct wait_source timer_source;
   HANDLE timer;
   bool timer_armed;
+  uint64_t timer_deadline;
+  struct wait_source **watch_sources;
+  WSAPOLLFD *watch_polls;
+  WSAEVENT *watch_events;
+  uint8_t *watch_active;
+  uint32_t watch_count;
+  uint32_t watch_capacity;
 };
 #else
 struct switch_context {
@@ -54,8 +77,12 @@ uint64_t monotonic_now();
 int arm_timer(struct platform_state *platform, uint64_t deadline);
 void disarm_timer(struct platform_state *platform);
 void clear_timer(struct platform_state *platform);
-bool wait_until_timer(struct platform_state *platform);
-bool poll_timer(struct platform_state *platform);
+int wait_ready(struct platform_state *platform, struct watch_event *ready, int capacity);
+int poll_ready(struct platform_state *platform, struct watch_event *ready, int capacity);
+int add_watch(struct platform_state *platform, const struct watch_request *request);
+void modify_watch(struct platform_state *platform, const struct watch_request *request);
+void silence_watch(struct platform_state *platform, intptr_t descriptor);
+void remove_watch(struct platform_state *platform, intptr_t descriptor);
 
 size_t page_size();
 void *create_stack(size_t mapping_size);

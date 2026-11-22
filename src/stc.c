@@ -17,7 +17,18 @@ struct deferral {
   struct deferral *next;
 };
 
+enum ready_kind {
+  ready_coroutine,
+  ready_watcher,
+};
+
+struct ready {
+  struct ready *next;
+  enum ready_kind kind;
+};
+
 struct stc_coroutine {
+  struct ready ready;
   void (*function)(void *);
   void *argument;
   struct switch_context context;
@@ -25,7 +36,6 @@ struct stc_coroutine {
   size_t mapping_size;
   void *stack;
   size_t stack_size;
-  struct stc_coroutine *next;
   struct deferral *deferrals;
   void *fake_stack;
   uint64_t deadline;
@@ -34,9 +44,27 @@ struct stc_coroutine {
   bool finished;
 };
 
+struct stc_watcher {
+  struct ready ready;
+  struct wait_source source;
+  struct stc_watcher *registered;
+  void (*function)(unsigned readiness, void *argument);
+  void (*cleanup)(void *argument);
+  void *argument;
+  intptr_t descriptor;
+  unsigned readiness;
+  unsigned pending;
+  unsigned latched;
+  unsigned seen;
+  bool queued;
+  bool silenced;
+  bool cleaning;
+};
+
 struct scheduler {
-  struct stc_coroutine *ready_head;
-  struct stc_coroutine *ready_tail;
+  struct ready *ready_head;
+  struct ready *ready_tail;
+  struct stc_watcher *watchers;
   struct stc_coroutine *current;
   struct switch_context context;
   void *stack;
@@ -48,6 +76,7 @@ struct scheduler {
   size_t stack_limit;
   uint32_t sleep_count;
   uint32_t sleep_capacity;
+  uint32_t watcher_count;
   bool running_defers;
   bool initialized;
 };
@@ -59,28 +88,28 @@ static struct scheduler *scheduler() {
 
 static void enter_coroutine();
 
-static void enqueue_ready(struct stc_coroutine *coroutine) {
-  coroutine->next = nullptr;
+static void enqueue_ready(struct ready *item) {
+  item->next = nullptr;
   if (scheduler()->ready_tail == nullptr) {
-    scheduler()->ready_head = coroutine;
-    scheduler()->ready_tail = coroutine;
+    scheduler()->ready_head = item;
+    scheduler()->ready_tail = item;
     return;
   }
-  scheduler()->ready_tail->next = coroutine;
-  scheduler()->ready_tail = coroutine;
+  scheduler()->ready_tail->next = item;
+  scheduler()->ready_tail = item;
 }
 
-static struct stc_coroutine *dequeue_ready() {
-  struct stc_coroutine *coroutine = scheduler()->ready_head;
-  if (coroutine == nullptr) {
+static struct ready *dequeue_ready() {
+  struct ready *item = scheduler()->ready_head;
+  if (item == nullptr) {
     return nullptr;
   }
-  scheduler()->ready_head = coroutine->next;
-  coroutine->next = nullptr;
+  scheduler()->ready_head = item->next;
+  item->next = nullptr;
   if (scheduler()->ready_head == nullptr) {
     scheduler()->ready_tail = nullptr;
   }
-  return coroutine;
+  return item;
 }
 
 static void free_deferrals(struct stc_coroutine *coroutine) {
@@ -210,26 +239,30 @@ static void enter_coroutine() {
   unreachable();
 }
 
-static void remove_from_ready(struct stc_coroutine *coroutine) {
-  struct stc_coroutine *previous = nullptr;
-  struct stc_coroutine *queued = scheduler()->ready_head;
+static void remove_ready(struct ready *item) {
+  struct ready *previous = nullptr;
+  struct ready *queued = scheduler()->ready_head;
   while (queued != nullptr) {
-    if (queued == coroutine) {
+    if (queued == item) {
       if (previous == nullptr) {
-        scheduler()->ready_head = coroutine->next;
+        scheduler()->ready_head = item->next;
       } else {
-        previous->next = coroutine->next;
+        previous->next = item->next;
       }
-      if (scheduler()->ready_tail == coroutine) {
+      if (scheduler()->ready_tail == item) {
         scheduler()->ready_tail = previous;
       }
-      coroutine->next = nullptr;
+      item->next = nullptr;
       return;
     }
     previous = queued;
     queued = queued->next;
   }
   unreachable();
+}
+
+static struct stc_watcher *watcher_from(struct wait_source *source) {
+  return (struct stc_watcher *)((unsigned char *)source - offsetof(struct stc_watcher, source));
 }
 
 enum { initial_sleep_capacity = 8 };
@@ -339,7 +372,7 @@ static void rearm_timer() {
 static void wake_due() {
   uint64_t now = monotonic_now();
   while (scheduler()->sleep_count > 0 && scheduler()->sleep_heap[1]->deadline <= now) {
-    enqueue_ready(sleep_pop());
+    enqueue_ready(&sleep_pop()->ready);
   }
   rearm_timer();
 }
@@ -392,13 +425,14 @@ struct stc_coroutine *stc_submit(void (*function)(void *), void *argument) {
   coroutine->stack = stack;
   coroutine->stack_size = usable;
   prepare_coroutine(coroutine, stack + usable, enter_coroutine);
-  coroutine->next = nullptr;
+  coroutine->ready.kind = ready_coroutine;
+  coroutine->ready.next = nullptr;
   coroutine->deferrals = nullptr;
   coroutine->fake_stack = nullptr;
   coroutine->sleep_index = 0;
   coroutine->entered = false;
   coroutine->finished = false;
-  enqueue_ready(coroutine);
+  enqueue_ready(&coroutine->ready);
   return coroutine;
 }
 
@@ -406,7 +440,7 @@ void stc_yield() {
   if (scheduler()->current == nullptr || scheduler()->running_defers) {
     unreachable();
   }
-  enqueue_ready(scheduler()->current);
+  enqueue_ready(&scheduler()->current->ready);
   yield_to_scheduler();
 }
 
@@ -416,7 +450,7 @@ int stc_sleep(uint64_t nanoseconds) {
     unreachable();
   }
   if (nanoseconds == 0) {
-    enqueue_ready(self);
+    enqueue_ready(&self->ready);
     yield_to_scheduler();
     return 0;
   }
@@ -473,7 +507,7 @@ void stc_kill(struct stc_coroutine *coroutine) {
       rearm_timer();
     }
   } else {
-    remove_from_ready(coroutine);
+    remove_ready(&coroutine->ready);
   }
   if (!coroutine->entered) {
     destroy_coroutine(coroutine);
@@ -494,34 +528,236 @@ void stc_kill(struct stc_coroutine *coroutine) {
   destroy_coroutine(coroutine);
 }
 
+static unsigned event_mask() {
+  return stc_readable | stc_priority | stc_writable | stc_error | stc_hangup | stc_read_normal |
+         stc_read_band | stc_write_normal | stc_write_band | stc_message | stc_read_hangup;
+}
+
+static unsigned behavior_mask() {
+  return stc_exclusive | stc_wakeup | stc_once | stc_edge;
+}
+
+static void require_readiness(unsigned readiness) {
+  unsigned known = event_mask() | behavior_mask();
+  if ((readiness & ~known) != 0 || (readiness & event_mask()) == 0) {
+    unreachable();
+  }
+}
+
+static unsigned terminal_conditions(unsigned occurred) {
+  return occurred & (stc_error | stc_hangup | stc_read_hangup);
+}
+
+static void release_edges(bool complete) {
+  struct stc_watcher *watcher = scheduler()->watchers;
+  while (watcher != nullptr) {
+    if (complete && (watcher->readiness & stc_edge) != 0) {
+      watcher->latched &= watcher->seen;
+    }
+    watcher->seen = 0;
+    watcher = watcher->registered;
+  }
+}
+
+static void dispatch_ready(int count, int capacity, struct watch_event *events) {
+  bool timer_fired = false;
+  for (int index = 0; index < count; index++) {
+    struct wait_source *source = events[index].source;
+    if (source->timer) {
+      timer_fired = true;
+      continue;
+    }
+    struct stc_watcher *watcher = watcher_from(source);
+    if (watcher->silenced) {
+      continue;
+    }
+    unsigned interesting =
+        (events[index].occurred & watcher->readiness) | terminal_conditions(events[index].occurred);
+    watcher->seen |= interesting;
+    unsigned fired = interesting;
+    if ((watcher->readiness & stc_edge) != 0) {
+      fired = interesting & ~watcher->latched;
+      watcher->latched |= interesting;
+    }
+    if (fired == 0) {
+      continue;
+    }
+    watcher->pending |= fired;
+    if ((watcher->readiness & stc_once) != 0 && !watcher->silenced) {
+      silence_watch(&scheduler()->platform, watcher->descriptor);
+      watcher->silenced = true;
+    }
+    if (watcher->queued) {
+      continue;
+    }
+    watcher->queued = true;
+    enqueue_ready(&watcher->ready);
+  }
+  release_edges(count < capacity);
+  if (timer_fired) {
+    clear_timer(&scheduler()->platform);
+    wake_due();
+  }
+}
+
+static void accept_blocked() {
+  struct watch_event events[ready_batch_capacity];
+  int count = wait_ready(&scheduler()->platform, events, ready_batch_capacity);
+  dispatch_ready(count, ready_batch_capacity, events);
+}
+
+static void accept_polled() {
+  struct watch_event events[ready_batch_capacity];
+  int count = poll_ready(&scheduler()->platform, events, ready_batch_capacity);
+  dispatch_ready(count, ready_batch_capacity, events);
+}
+
+static struct stc_watcher *find_watcher(intptr_t descriptor) {
+  struct stc_watcher *watcher = scheduler()->watchers;
+  while (watcher != nullptr) {
+    if (watcher->descriptor == descriptor) {
+      return watcher;
+    }
+    watcher = watcher->registered;
+  }
+  return nullptr;
+}
+
+static void unregister_watcher(struct stc_watcher *watcher) {
+  struct stc_watcher *previous = nullptr;
+  struct stc_watcher *current = scheduler()->watchers;
+  while (current != nullptr) {
+    if (current == watcher) {
+      if (previous == nullptr) {
+        scheduler()->watchers = watcher->registered;
+      } else {
+        previous->registered = watcher->registered;
+      }
+      watcher->registered = nullptr;
+      scheduler()->watcher_count--;
+      return;
+    }
+    previous = current;
+    current = current->registered;
+  }
+  unreachable();
+}
+
+struct stc_watcher *stc_watch(intptr_t descriptor, unsigned readiness,
+                              void (*function)(unsigned readiness, void *argument),
+                              void (*cleanup)(void *argument), void *argument) {
+  if (!scheduler()->initialized || function == nullptr) {
+    unreachable();
+  }
+  require_readiness(readiness);
+  if (scheduler()->watcher_count == UINT32_MAX || find_watcher(descriptor) != nullptr) {
+    return nullptr;
+  }
+  struct stc_watcher *watcher = malloc(sizeof(*watcher));
+  if (watcher == nullptr) {
+    return nullptr;
+  }
+  watcher->ready.kind = ready_watcher;
+  watcher->ready.next = nullptr;
+  watcher->source.timer = false;
+  watcher->function = function;
+  watcher->cleanup = cleanup;
+  watcher->argument = argument;
+  watcher->descriptor = descriptor;
+  watcher->readiness = readiness;
+  watcher->pending = 0;
+  watcher->latched = 0;
+  watcher->seen = 0;
+  watcher->queued = false;
+  watcher->silenced = false;
+  watcher->cleaning = false;
+  struct watch_request request = {
+      .source = &watcher->source,
+      .descriptor = descriptor,
+      .readiness = readiness,
+  };
+  if (add_watch(&scheduler()->platform, &request) != 0) {
+    free(watcher);
+    return nullptr;
+  }
+  watcher->registered = scheduler()->watchers;
+  scheduler()->watchers = watcher;
+  scheduler()->watcher_count++;
+  return watcher;
+}
+
+void stc_modify(struct stc_watcher *watcher, unsigned readiness) {
+  if (!scheduler()->initialized || watcher == nullptr || watcher->cleaning) {
+    unreachable();
+  }
+  require_readiness(readiness);
+  watcher->readiness = readiness;
+  watcher->latched = 0;
+  watcher->seen = 0;
+  watcher->pending &= (readiness & event_mask()) | (stc_error | stc_hangup | stc_read_hangup);
+  if (watcher->queued && watcher->pending == 0) {
+    remove_ready(&watcher->ready);
+    watcher->queued = false;
+  }
+  struct watch_request request = {
+      .source = &watcher->source,
+      .descriptor = watcher->descriptor,
+      .readiness = readiness,
+  };
+  modify_watch(&scheduler()->platform, &request);
+  watcher->silenced = false;
+}
+
+void stc_unwatch(struct stc_watcher *watcher) {
+  if (!scheduler()->initialized || watcher == nullptr || watcher->cleaning) {
+    unreachable();
+  }
+  watcher->cleaning = true;
+  if (watcher->queued) {
+    remove_ready(&watcher->ready);
+    watcher->queued = false;
+  }
+  remove_watch(&scheduler()->platform, watcher->descriptor);
+  unregister_watcher(watcher);
+  void (*cleanup)(void *) = watcher->cleanup;
+  void *argument = watcher->argument;
+  if (cleanup != nullptr) {
+    cleanup(argument);
+  }
+  free(watcher);
+}
+
 void stc_run() {
   if (!scheduler()->initialized || scheduler()->current != nullptr) {
     unreachable();
   }
   for (;;) {
-    if (scheduler()->sleep_count > 0) {
-      bool block = scheduler()->ready_head == nullptr;
-      bool fired = false;
-      if (block) {
-        fired = wait_until_timer(&scheduler()->platform);
+    if (scheduler()->sleep_count > 0 || scheduler()->watcher_count > 0) {
+      if (scheduler()->ready_head == nullptr) {
+        accept_blocked();
       } else {
-        fired = poll_timer(&scheduler()->platform);
-      }
-      if (fired) {
-        clear_timer(&scheduler()->platform);
-        wake_due();
+        accept_polled();
       }
     }
-    struct stc_coroutine *next = dequeue_ready();
+    struct ready *next = dequeue_ready();
     if (next == nullptr) {
-      if (scheduler()->sleep_count == 0) {
+      if (scheduler()->sleep_count == 0 && scheduler()->watcher_count == 0) {
         return;
       }
       continue;
     }
-    switch_from_scheduler(next);
-    if (next->finished) {
-      destroy_coroutine(next);
+    if (next->kind == ready_coroutine) {
+      struct stc_coroutine *coroutine = (struct stc_coroutine *)next;
+      switch_from_scheduler(coroutine);
+      if (coroutine->finished) {
+        destroy_coroutine(coroutine);
+      }
+      continue;
     }
+    struct stc_watcher *watcher = (struct stc_watcher *)next;
+    unsigned readiness = watcher->pending;
+    watcher->pending = 0;
+    watcher->queued = false;
+    watcher->function(readiness, watcher->argument);
   }
 }
