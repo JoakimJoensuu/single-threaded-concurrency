@@ -47,7 +47,9 @@ struct platform_state {
   bool timer_armed;
   uint64_t timer_deadline;
   struct wait_source **watch_sources;
-  WSAPOLLFD *watch_polls;
+  SOCKET *watch_sockets;
+  WSAEVENT *watch_events;
+  uint8_t *watch_active;
   uint32_t watch_count;
   uint32_t watch_capacity;
 };

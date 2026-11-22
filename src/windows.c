@@ -2,15 +2,14 @@
 
 #include "stc.h"
 
-#include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 enum {
-  nanoseconds_per_timer_tick  = 100,
-  nanoseconds_per_millisecond = 1000000,
-  initial_watch_capacity      = 8,
+  nanoseconds_per_timer_tick = 100,
+  initial_watch_capacity     = 8,
+  maximum_wait_handles       = 64,
 };
 
 static void *address_from(uintptr_t value) {
@@ -181,123 +180,124 @@ static int grow_watches(struct platform_state *platform) {
     return -1;
   }
   platform->watch_sources = (struct wait_source **)sources;
-  void *polls = realloc((void *)platform->watch_polls, (size_t)capacity * sizeof(WSAPOLLFD));
-  if (polls == nullptr) {
+  void *sockets = realloc((void *)platform->watch_sockets, (size_t)capacity * sizeof(SOCKET));
+  if (sockets == nullptr) {
     return -1;
   }
-  platform->watch_polls = (WSAPOLLFD *)polls;
+  platform->watch_sockets = (SOCKET *)sockets;
+  void *events = realloc((void *)platform->watch_events, (size_t)capacity * sizeof(WSAEVENT));
+  if (events == nullptr) {
+    return -1;
+  }
+  platform->watch_events = (WSAEVENT *)events;
+  void *active = realloc((void *)platform->watch_active, (size_t)capacity * sizeof(uint8_t));
+  if (active == nullptr) {
+    return -1;
+  }
+  platform->watch_active = (uint8_t *)active;
   platform->watch_capacity = capacity;
   return 0;
-}
-
-static int milliseconds_until(uint64_t deadline) {
-  uint64_t now = monotonic_now();
-  if (deadline <= now) {
-    return 0;
-  }
-  uint64_t remaining = deadline - now;
-  uint64_t milliseconds = remaining / nanoseconds_per_millisecond;
-  if (remaining % nanoseconds_per_millisecond != 0) {
-    milliseconds++;
-  }
-  if (milliseconds > INT_MAX) {
-    return INT_MAX;
-  }
-  if (milliseconds == 0) {
-    return 1;
-  }
-  return (int)milliseconds;
 }
 
 static unsigned unsupported_readiness() {
   return stc_message | stc_read_hangup | stc_exclusive | stc_wakeup;
 }
 
-static short poll_events(unsigned readiness) {
-  short events = 0;
-  if ((readiness & stc_readable) != 0) {
-    events |= POLLIN;
+static long network_events(unsigned readiness) {
+  long events = FD_CLOSE;
+  if ((readiness & (stc_readable | stc_read_normal | stc_error | stc_hangup | stc_read_hangup)) !=
+      0) {
+    events |= FD_READ;
   }
-  if ((readiness & stc_priority) != 0) {
-    events |= POLLPRI;
+  if ((readiness & (stc_priority | stc_read_band)) != 0) {
+    events |= FD_OOB;
   }
-  if ((readiness & stc_writable) != 0) {
-    events |= POLLOUT;
-  }
-  if ((readiness & stc_read_normal) != 0) {
-    events |= POLLRDNORM;
-  }
-  if ((readiness & stc_read_band) != 0) {
-    events |= POLLRDBAND;
-  }
-  if ((readiness & stc_write_normal) != 0) {
-    events |= POLLWRNORM;
-  }
-  if ((readiness & stc_write_band) != 0) {
-    events |= POLLWRBAND;
-  }
-  if (events == 0) {
-    events = POLLIN;
+  if ((readiness & (stc_writable | stc_write_normal | stc_write_band)) != 0) {
+    events |= FD_WRITE;
   }
   return events;
 }
 
-static unsigned occurred_from_poll(short flags) {
+static unsigned occurred_from_network(const WSANETWORKEVENTS *network) {
   unsigned occurred = 0;
-  if ((flags & POLLIN) != 0) {
-    occurred |= stc_readable;
+  if ((network->lNetworkEvents & FD_READ) != 0) {
+    occurred |= stc_readable | stc_read_normal;
   }
-  if ((flags & POLLPRI) != 0) {
-    occurred |= stc_priority;
+  if ((network->lNetworkEvents & FD_OOB) != 0) {
+    occurred |= stc_priority | stc_read_band;
   }
-  if ((flags & POLLOUT) != 0) {
-    occurred |= stc_writable;
+  if ((network->lNetworkEvents & FD_WRITE) != 0) {
+    occurred |= stc_writable | stc_write_normal | stc_write_band;
   }
-  if ((flags & POLLERR) != 0) {
+  if ((network->lNetworkEvents & FD_CLOSE) != 0) {
+    occurred |= stc_hangup | stc_read_hangup;
+  }
+  if (network->iErrorCode[FD_READ_BIT] != 0 || network->iErrorCode[FD_WRITE_BIT] != 0 ||
+      network->iErrorCode[FD_CLOSE_BIT] != 0 || network->iErrorCode[FD_OOB_BIT] != 0) {
     occurred |= stc_error;
-  }
-  if ((flags & POLLHUP) != 0) {
-    occurred |= stc_hangup;
-  }
-  if ((flags & POLLRDNORM) != 0) {
-    occurred |= stc_read_normal;
-  }
-  if ((flags & POLLRDBAND) != 0) {
-    occurred |= stc_read_band;
-  }
-  if ((flags & POLLWRNORM) != 0) {
-    occurred |= stc_write_normal;
-  }
-  if ((flags & POLLWRBAND) != 0) {
-    occurred |= stc_write_band;
   }
   return occurred;
 }
 
-static int collect_watches(struct platform_state *platform, struct watch_event *ready, int capacity,
-                           int timeout) {
-  int result = SOCKET_ERROR;
-  for (;;) {
-    result = WSAPoll(platform->watch_polls, platform->watch_count, timeout);
-    if (result != SOCKET_ERROR || WSAGetLastError() != WSAEINTR) {
-      break;
+static int find_watch(struct platform_state *platform, intptr_t descriptor) {
+  SOCKET socket = (SOCKET)(uintptr_t)descriptor;
+  for (uint32_t index = 0; index < platform->watch_count; index++) {
+    if (platform->watch_sockets[index] == socket) {
+      return (int)index;
     }
   }
-  if (result == SOCKET_ERROR) {
+  return -1;
+}
+
+static int collect_watches(struct platform_state *platform, struct watch_event *ready, int capacity,
+                           bool block) {
+  HANDLE handles[maximum_wait_handles];
+  uint32_t slots[maximum_wait_handles];
+  DWORD count = 0;
+  int timer_at = -1;
+  if (platform->timer_armed) {
+    handles[count] = platform->timer;
+    timer_at = (int)count;
+    count++;
+  }
+  for (uint32_t index = 0; index < platform->watch_count && count < maximum_wait_handles; index++) {
+    if (platform->watch_active[index] == 0) {
+      continue;
+    }
+    handles[count] = platform->watch_events[index];
+    slots[count] = index;
+    count++;
+  }
+  if (count == 0) {
+    return 0;
+  }
+  DWORD result = WaitForMultipleObjects(count, handles, FALSE, block ? INFINITE : 0);
+  if (result == WAIT_TIMEOUT) {
+    return 0;
+  }
+  if (result < WAIT_OBJECT_0 || result >= WAIT_OBJECT_0 + count) {
     unreachable();
   }
   int written = 0;
-  if (platform->timer_armed && platform->timer_deadline <= monotonic_now() && written < capacity) {
-    ready[written].source = &platform->timer_source;
-    ready[written].occurred = 0;
-    written++;
-  }
-  for (uint32_t index = 0; index < platform->watch_count && written < capacity; index++) {
-    if (platform->watch_polls[index].events == 0 || platform->watch_polls[index].revents == 0) {
+  for (DWORD index = 0; index < count && written < capacity; index++) {
+    if (WaitForSingleObject(handles[index], 0) != WAIT_OBJECT_0) {
       continue;
     }
-    ready[written].source = platform->watch_sources[index];
-    ready[written].occurred = occurred_from_poll(platform->watch_polls[index].revents);
+    if ((int)index == timer_at) {
+      ready[written].source = &platform->timer_source;
+      ready[written].occurred = 0;
+      written++;
+      continue;
+    }
+    uint32_t slot = slots[index];
+    WSANETWORKEVENTS network;
+    memset(&network, 0, sizeof network);
+    if (WSAEnumNetworkEvents(platform->watch_sockets[slot], platform->watch_events[slot],
+                             &network) != 0) {
+      unreachable();
+    }
+    ready[written].source = platform->watch_sources[slot];
+    ready[written].occurred = occurred_from_network(&network);
     written++;
   }
   return written;
@@ -308,7 +308,9 @@ int open_platform(struct platform_state *platform) {
   platform->timer_armed = false;
   platform->timer_deadline = 0;
   platform->watch_sources = nullptr;
-  platform->watch_polls = nullptr;
+  platform->watch_sockets = nullptr;
+  platform->watch_events = nullptr;
+  platform->watch_active = nullptr;
   platform->watch_count = 0;
   platform->watch_capacity = 0;
   DWORD flags = 0;
@@ -375,8 +377,7 @@ int wait_ready(struct platform_state *platform, struct watch_event *ready, int c
   if (platform->watch_count == 0) {
     return collect_timer(platform, ready, INFINITE);
   }
-  int timeout = platform->timer_armed ? milliseconds_until(platform->timer_deadline) : -1;
-  return collect_watches(platform, ready, capacity, timeout);
+  return collect_watches(platform, ready, capacity, true);
 }
 
 int poll_ready(struct platform_state *platform, struct watch_event *ready, int capacity) {
@@ -386,7 +387,7 @@ int poll_ready(struct platform_state *platform, struct watch_event *ready, int c
   if (platform->watch_count == 0) {
     return collect_timer(platform, ready, 0);
   }
-  return collect_watches(platform, ready, capacity, 0);
+  return collect_watches(platform, ready, capacity, false);
 }
 
 int add_watch(struct platform_state *platform, const struct watch_request *request) {
@@ -397,11 +398,20 @@ int add_watch(struct platform_state *platform, const struct watch_request *reque
   if (platform->watch_count == platform->watch_capacity && grow_watches(platform) != 0) {
     return -1;
   }
+  WSAEVENT event = WSACreateEvent();
+  if (event == WSA_INVALID_EVENT) {
+    return -1;
+  }
+  SOCKET socket = (SOCKET)(uintptr_t)request->descriptor;
+  if (WSAEventSelect(socket, event, network_events(request->readiness)) != 0) {
+    WSACloseEvent(event);
+    return -1;
+  }
   uint32_t index = platform->watch_count;
   platform->watch_sources[index] = request->source;
-  platform->watch_polls[index].fd = (SOCKET)(uintptr_t)request->descriptor;
-  platform->watch_polls[index].events = poll_events(request->readiness);
-  platform->watch_polls[index].revents = 0;
+  platform->watch_sockets[index] = socket;
+  platform->watch_events[index] = event;
+  platform->watch_active[index] = 1;
   platform->watch_count = index + 1;
   return 0;
 }
@@ -411,41 +421,35 @@ void modify_watch(struct platform_state *platform, const struct watch_request *r
       (request->readiness & unsupported_readiness()) != 0) {
     unreachable();
   }
-  SOCKET socket = (SOCKET)(uintptr_t)request->descriptor;
-  for (uint32_t index = 0; index < platform->watch_count; index++) {
-    if (platform->watch_polls[index].fd != socket) {
-      continue;
-    }
-    platform->watch_sources[index] = request->source;
-    platform->watch_polls[index].events = poll_events(request->readiness);
-    return;
+  int index = find_watch(platform, request->descriptor);
+  if (index < 0 || WSAEventSelect(platform->watch_sockets[index], platform->watch_events[index],
+                                  network_events(request->readiness)) != 0) {
+    unreachable();
   }
-  unreachable();
+  platform->watch_sources[index] = request->source;
+  platform->watch_active[index] = 1;
 }
 
 void silence_watch(struct platform_state *platform, intptr_t descriptor) {
-  SOCKET socket = (SOCKET)(uintptr_t)descriptor;
-  for (uint32_t index = 0; index < platform->watch_count; index++) {
-    if (platform->watch_polls[index].fd != socket) {
-      continue;
-    }
-    platform->watch_polls[index].events = 0;
-    return;
+  int index = find_watch(platform, descriptor);
+  if (index < 0 || WSAEventSelect(platform->watch_sockets[index], nullptr, 0) != 0) {
+    unreachable();
   }
-  unreachable();
+  platform->watch_active[index] = 0;
 }
 
 void remove_watch(struct platform_state *platform, intptr_t descriptor) {
-  SOCKET socket = (SOCKET)(uintptr_t)descriptor;
-  for (uint32_t index = 0; index < platform->watch_count; index++) {
-    if (platform->watch_polls[index].fd != socket) {
-      continue;
-    }
-    uint32_t last = platform->watch_count - 1;
-    platform->watch_sources[index] = platform->watch_sources[last];
-    platform->watch_polls[index] = platform->watch_polls[last];
-    platform->watch_count = last;
-    return;
+  int index = find_watch(platform, descriptor);
+  if (index < 0) {
+    unreachable();
   }
-  unreachable();
+  WSAEventSelect(platform->watch_sockets[index], nullptr, 0);
+  WSACloseEvent(platform->watch_events[index]);
+  uint32_t last = platform->watch_count - 1;
+  uint32_t slot = (uint32_t)index;
+  platform->watch_sources[slot] = platform->watch_sources[last];
+  platform->watch_sockets[slot] = platform->watch_sockets[last];
+  platform->watch_events[slot] = platform->watch_events[last];
+  platform->watch_active[slot] = platform->watch_active[last];
+  platform->watch_count = last;
 }
