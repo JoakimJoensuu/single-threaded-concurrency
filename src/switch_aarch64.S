@@ -21,7 +21,7 @@ bti c
 #endif
 
 .text
-stc_begin stc_switch
+stc_begin stc_swap_stacks
 	stp x29, x30, [sp, #-16]!
 	stp x27, x28, [sp, #-16]!
 	stp x25, x26, [sp, #-16]!
@@ -47,9 +47,9 @@ stc_begin stc_switch
 	ldp x27, x28, [sp], #16
 	ldp x29, x30, [sp], #16
 	ret
-stc_end stc_switch
+stc_end stc_swap_stacks
 
-stc_begin stc_prepare
+stc_begin stc_prepare_entry
 	sub x0, x0, #160
 	stp xzr, xzr, [x0, #0]
 	stp xzr, xzr, [x0, #16]
@@ -62,4 +62,4 @@ stc_begin stc_prepare
 	stp xzr, xzr, [x0, #128]
 	stp xzr, x1, [x0, #144]
 	ret
-stc_end stc_prepare
+stc_end stc_prepare_entry

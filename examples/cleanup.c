@@ -17,7 +17,7 @@ static void print_defer(void *argument) {
   printf("defer %s\n", name);
 }
 
-static void finish(void *argument) {
+static void complete(void *argument) {
   (void)argument;
   if (stc_defer(print_defer, (void *)"first") != 0) {
     return;
@@ -56,7 +56,7 @@ int main() {
   if (stc_initialize() != 0) {
     return 1;
   }
-  if (stc_submit(finish, nullptr) == nullptr) {
+  if (stc_submit(complete, nullptr) == nullptr) {
     return 1;
   }
   if (stc_submit(leave, nullptr) == nullptr) {

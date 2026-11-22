@@ -22,7 +22,7 @@ _CET_ENDBR
 #endif
 
 .text
-stc_begin stc_switch
+stc_begin stc_swap_stacks
 	push %rbp
 	push %rbx
 	push %r12
@@ -38,9 +38,9 @@ stc_begin stc_switch
 	pop %rbx
 	pop %rbp
 	ret
-stc_end stc_switch
+stc_end stc_swap_stacks
 
-stc_begin stc_prepare
+stc_begin stc_prepare_entry
 	sub $64, %rdi
 	xor %eax, %eax
 	mov %rax, (%rdi)
@@ -53,4 +53,4 @@ stc_begin stc_prepare
 	mov %rax, 56(%rdi)
 	mov %rdi, %rax
 	ret
-stc_end stc_prepare
+stc_end stc_prepare_entry

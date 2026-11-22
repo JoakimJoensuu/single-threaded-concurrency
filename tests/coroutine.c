@@ -9,7 +9,11 @@
 #include <cgreen/unit.h>
 #include <stddef.h>
 
-enum { step_count = 3, trace_capacity = 6 };
+enum {
+  step_count                  = 3,
+  trace_capacity              = 6,
+  nanoseconds_per_millisecond = 1000000,
+};
 
 struct trace {
   const char *names[trace_capacity];
@@ -113,21 +117,21 @@ static void record_ran(void *argument) {
   remember("ran");
 }
 
-static void require_init() {
+static void require_initialize() {
   assert_that(stc_initialize(), is_equal_to(0));
 }
 
 Ensure(initialize_returns_success) {
-  require_init();
+  require_initialize();
 }
 
 Ensure(run_with_no_coroutines) {
-  require_init();
+  require_initialize();
   stc_run();
 }
 
 Ensure(locals_survive_a_yield) {
-  require_init();
+  require_initialize();
   assert_that(stc_submit(keep_local, nullptr), is_non_null);
   assert_that(stc_submit(occupy_stack, nullptr), is_non_null);
   stc_run();
@@ -135,7 +139,7 @@ Ensure(locals_survive_a_yield) {
 }
 
 Ensure(coroutines_take_turns) {
-  require_init();
+  require_initialize();
   assert_that(stc_submit(record_steps, "one"), is_non_null);
   assert_that(stc_submit(record_steps, "two"), is_non_null);
   stc_run();
@@ -144,7 +148,7 @@ Ensure(coroutines_take_turns) {
 }
 
 Ensure(a_coroutine_finishes_before_the_next) {
-  require_init();
+  require_initialize();
   assert_that(stc_submit(record_twice, "one"), is_non_null);
   assert_that(stc_submit(record_once, "two"), is_non_null);
   stc_run();
@@ -153,7 +157,7 @@ Ensure(a_coroutine_finishes_before_the_next) {
 }
 
 Ensure(defers_run_latest_first) {
-  require_init();
+  require_initialize();
   assert_that(stc_submit(finish_with_defers, nullptr), is_non_null);
   stc_run();
   const char *names[] = {"body", "second", "first"};
@@ -161,7 +165,7 @@ Ensure(defers_run_latest_first) {
 }
 
 Ensure(finish_runs_defers_and_does_not_continue) {
-  require_init();
+  require_initialize();
   assert_that(stc_submit(leave_early, nullptr), is_non_null);
   assert_that(stc_submit(record_once, "next"), is_non_null);
   stc_run();
@@ -170,7 +174,7 @@ Ensure(finish_runs_defers_and_does_not_continue) {
 }
 
 Ensure(kill_runs_defers_and_does_not_resume) {
-  require_init();
+  require_initialize();
   struct target target = {nullptr};
   target.coroutine = stc_submit(pause_for_kill, nullptr);
   assert_that(target.coroutine, is_non_null);
@@ -181,7 +185,7 @@ Ensure(kill_runs_defers_and_does_not_resume) {
 }
 
 Ensure(kill_before_start_does_not_run_the_coroutine) {
-  require_init();
+  require_initialize();
   struct target target = {nullptr};
   assert_that(stc_submit(kill_target, &target), is_non_null);
   target.coroutine = stc_submit(record_ran, nullptr);
@@ -189,6 +193,65 @@ Ensure(kill_before_start_does_not_run_the_coroutine) {
   stc_run();
   const char *names[] = {"killed"};
   expect(names, 1);
+}
+
+static void sleep_briefly(void *argument) {
+  (void)argument;
+  remember("before");
+  assert_that(stc_sleep(20ULL * nanoseconds_per_millisecond), is_equal_to(0));
+  remember("after");
+}
+
+static void sleep_short(void *argument) {
+  (void)argument;
+  remember("short");
+  assert_that(stc_sleep(30ULL * nanoseconds_per_millisecond), is_equal_to(0));
+  remember("short-done");
+}
+
+static void sleep_long(void *argument) {
+  (void)argument;
+  remember("long");
+  assert_that(stc_sleep(70ULL * nanoseconds_per_millisecond), is_equal_to(0));
+  remember("long-done");
+}
+
+static void sleep_until_killed(void *argument) {
+  (void)argument;
+  assert_that(stc_defer(remember_argument, "defer"), is_equal_to(0));
+  remember("before");
+  assert_that(stc_sleep(10000ULL * nanoseconds_per_millisecond), is_equal_to(0));
+  remember("after");
+}
+
+Ensure(sleep_lets_another_coroutine_run) {
+  require_initialize();
+  assert_that(stc_submit(sleep_briefly, nullptr), is_non_null);
+  assert_that(stc_submit(record_once, "during"), is_non_null);
+  stc_run();
+  const char *names[] = {"before", "during", "after"};
+  expect(names, (int)(sizeof(names) / sizeof(names[0])));
+}
+
+Ensure(sleeps_wake_in_deadline_order) {
+  require_initialize();
+  assert_that(stc_submit(sleep_short, nullptr), is_non_null);
+  assert_that(stc_submit(sleep_long, nullptr), is_non_null);
+  assert_that(stc_submit(record_once, "middle"), is_non_null);
+  stc_run();
+  const char *names[] = {"short", "long", "middle", "short-done", "long-done"};
+  expect(names, (int)(sizeof(names) / sizeof(names[0])));
+}
+
+Ensure(kill_of_a_sleeper_does_not_resume) {
+  require_initialize();
+  struct target target = {nullptr};
+  target.coroutine = stc_submit(sleep_until_killed, nullptr);
+  assert_that(target.coroutine, is_non_null);
+  assert_that(stc_submit(kill_target, &target), is_non_null);
+  stc_run();
+  const char *names[] = {"before", "defer", "killed"};
+  expect(names, (int)(sizeof(names) / sizeof(names[0])));
 }
 
 int main() {
@@ -202,6 +265,9 @@ int main() {
   add_test(suite, finish_runs_defers_and_does_not_continue);
   add_test(suite, kill_runs_defers_and_does_not_resume);
   add_test(suite, kill_before_start_does_not_run_the_coroutine);
+  add_test(suite, sleep_lets_another_coroutine_run);
+  add_test(suite, sleeps_wake_in_deadline_order);
+  add_test(suite, kill_of_a_sleeper_does_not_resume);
   auto reporter = create_text_reporter();
   int result = run_test_suite(suite, reporter);
   destroy_test_suite(suite);
