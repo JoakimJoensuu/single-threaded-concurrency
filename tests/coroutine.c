@@ -987,6 +987,75 @@ Ensure(self_is_the_running_coroutine) {
   assert_that(stc_self(), is_null);
 }
 
+static void remember_fired(void *argument) {
+  (void)argument;
+  remember("fired");
+}
+
+Ensure(after_runs_once) {
+  require_initialize();
+  assert_that(stc_after(0, remember_fired, nullptr, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"fired"};
+  expect(names, 1);
+}
+
+static void remember_cleanup_argument(void *argument) {
+  remember(argument);
+}
+
+Ensure(untimer_runs_cleanup_without_firing) {
+  require_initialize();
+  struct stc_timer *timer = stc_after(pause_milliseconds * 1ULL * nanoseconds_per_millisecond,
+                                      remember_fired, remember_cleanup_argument, "cleanup");
+  assert_that(timer, is_non_null);
+  stc_untimer(timer);
+  stc_run();
+  const char *names[] = {"cleanup"};
+  expect(names, 1);
+}
+
+struct beats {
+  struct stc_timer *timer;
+  int heard;
+};
+
+static void hear_two(void *argument) {
+  struct beats *beats = argument;
+  beats->heard++;
+  remember("tick");
+  if (beats->heard == 2) {
+    stc_untimer(beats->timer);
+  }
+}
+
+Ensure(every_runs_until_untimer) {
+  require_initialize();
+  struct beats beats = {nullptr, 0};
+  beats.timer =
+      stc_every(pause_milliseconds * 1ULL * nanoseconds_per_millisecond, hear_two, nullptr, &beats);
+  assert_that(beats.timer, is_non_null);
+  stc_run();
+  const char *names[] = {"tick", "tick"};
+  expect(names, 2);
+  assert_that(beats.heard, is_equal_to(2));
+}
+
+static void stop_and_remember(void *argument) {
+  (void)argument;
+  stc_stop();
+  remember("stopped");
+}
+
+Ensure(a_timer_still_runs_after_stop) {
+  require_initialize();
+  assert_that(stc_submit(stop_and_remember, nullptr), is_non_null);
+  assert_that(stc_after(0, remember_fired, nullptr, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"stopped", "fired"};
+  expect(names, 2);
+}
+
 #ifdef _WIN32
 /* cgreen's test process does not inherit SystemRoot, which Winsock requires. */
 static void ensure_system_root(void) {
@@ -1043,6 +1112,10 @@ int main() {
   add_test(suite, stop_cancels_a_parked_read);
   add_test(suite, a_watcher_still_runs_after_stop);
   add_test(suite, self_is_the_running_coroutine);
+  add_test(suite, after_runs_once);
+  add_test(suite, untimer_runs_cleanup_without_firing);
+  add_test(suite, every_runs_until_untimer);
+  add_test(suite, a_timer_still_runs_after_stop);
   auto reporter = create_text_reporter();
   int result = run_test_suite(suite, reporter);
   destroy_test_suite(suite);
