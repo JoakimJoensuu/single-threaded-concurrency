@@ -1,6 +1,7 @@
 #ifndef STC_H
 #define STC_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 struct stc_coroutine;
@@ -39,6 +40,12 @@ struct stc_coroutine *stc_submit(void (*function)(void *), void *argument);
 
 /** Let another queued coroutine run. The caller's locals stay. */
 void stc_yield();
+
+struct stc_poll {
+  intptr_t descriptor;
+  unsigned readiness;
+  unsigned occurred;
+};
 
 /**
  * Park the running coroutine for a duration in nanoseconds.
@@ -83,5 +90,43 @@ void stc_modify(struct stc_watcher *watcher, unsigned readiness);
 
 /** Stop a watcher. The handle is then invalid. */
 void stc_unwatch(struct stc_watcher *watcher);
+
+/**
+ * Read once the descriptor can return bytes. A short read is returned.
+ * The caller's locals stay. The descriptor is made non-blocking.
+ * On Windows the descriptor is a socket.
+ * @return The byte count, 0 at the end, or -1 if the read fails.
+ */
+intptr_t stc_yield_read(intptr_t descriptor, void *buffer, size_t length);
+
+/**
+ * Write once the descriptor can accept bytes. A short write is returned.
+ * The caller's locals stay. The descriptor is made non-blocking.
+ * On Windows the descriptor is a socket.
+ * @return The byte count, or -1 if the write fails.
+ */
+intptr_t stc_yield_write(intptr_t descriptor, const void *buffer, size_t length);
+
+/**
+ * Accept one connection once the listener has one waiting.
+ * The listener is made non-blocking. On Windows the descriptor is a socket.
+ * @return The accepted descriptor, or -1 if accept fails.
+ */
+intptr_t stc_yield_accept(intptr_t descriptor);
+
+/**
+ * Connect, waiting until the connection completes.
+ * The descriptor is made non-blocking. address points at the platform address.
+ * On Windows the descriptor is a socket.
+ * @return 0, or -1 if the connection fails.
+ */
+int stc_yield_connect(intptr_t descriptor, const void *address, size_t length);
+
+/**
+ * Wait until any descriptor is ready. stc_poll.readiness selects the
+ * conditions, and stc_poll.occurred receives the ones that happened.
+ * @return The number that became ready, or -1 if the wait cannot be stored.
+ */
+int stc_yield_poll(struct stc_poll *polls, size_t count);
 
 #endif /* STC_H */

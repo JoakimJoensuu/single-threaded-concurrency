@@ -2,6 +2,7 @@
 
 #include "stc.h"
 
+#include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -593,4 +594,119 @@ void remove_watch(struct platform_state *platform, intptr_t descriptor) {
   platform->watch_events[slot] = platform->watch_events[last];
   platform->watch_active[slot] = platform->watch_active[last];
   platform->watch_count = last;
+}
+
+static int transfer_length(size_t length) {
+  if (length > INT_MAX) {
+    return -1;
+  }
+  return (int)length;
+}
+
+static SOCKET socket_of(intptr_t descriptor) {
+  if (descriptor < 0) {
+    return INVALID_SOCKET;
+  }
+  return (SOCKET)(uintptr_t)descriptor;
+}
+
+int enable_nonblocking(intptr_t descriptor) {
+  SOCKET socket = socket_of(descriptor);
+  if (socket == INVALID_SOCKET || ensure_sockets() != 0) {
+    return -1;
+  }
+  u_long enabled = 1;
+  /* FIONBIO does not survive -Wsign-conversion. This is that bit pattern. */
+  if (ioctlsocket(socket, (long)0x8004667EU, &enabled) != 0) {
+    return -1;
+  }
+  return 0;
+}
+
+bool transfer_blocked() {
+  int error = WSAGetLastError();
+  return error == WSAEWOULDBLOCK || error == WSAEINPROGRESS;
+}
+
+intptr_t transfer_read(intptr_t descriptor, void *buffer, size_t length) {
+  SOCKET socket = socket_of(descriptor);
+  int count = transfer_length(length);
+  if (socket == INVALID_SOCKET || count < 0) {
+    return -1;
+  }
+  for (;;) {
+    int result = recv(socket, buffer, count, 0);
+    if (result != SOCKET_ERROR) {
+      return result;
+    }
+    if (WSAGetLastError() != WSAEINTR) {
+      return -1;
+    }
+  }
+}
+
+intptr_t transfer_write(intptr_t descriptor, const void *buffer, size_t length) {
+  SOCKET socket = socket_of(descriptor);
+  int count = transfer_length(length);
+  if (socket == INVALID_SOCKET || count < 0) {
+    return -1;
+  }
+  for (;;) {
+    int result = send(socket, buffer, count, 0);
+    if (result != SOCKET_ERROR) {
+      return result;
+    }
+    if (WSAGetLastError() != WSAEINTR) {
+      return -1;
+    }
+  }
+}
+
+intptr_t transfer_accept(intptr_t descriptor) {
+  SOCKET socket = socket_of(descriptor);
+  if (socket == INVALID_SOCKET) {
+    return -1;
+  }
+  for (;;) {
+    SOCKET accepted = accept(socket, nullptr, nullptr);
+    if (accepted != INVALID_SOCKET) {
+      return (intptr_t)(uintptr_t)accepted;
+    }
+    if (WSAGetLastError() != WSAEINTR) {
+      return -1;
+    }
+  }
+}
+
+int transfer_connect(intptr_t descriptor, const void *address, size_t length) {
+  SOCKET socket = socket_of(descriptor);
+  if (socket == INVALID_SOCKET || address == nullptr || length == 0 || length > INT_MAX) {
+    return -1;
+  }
+  int address_length = (int)length;
+  if (connect(socket, address, address_length) == 0) {
+    return 0;
+  }
+  int error = WSAGetLastError();
+  if (error == WSAEWOULDBLOCK || error == WSAEINPROGRESS || error == WSAEALREADY) {
+    return 1;
+  }
+  return -1;
+}
+
+int transfer_connected(intptr_t descriptor) {
+  SOCKET socket = socket_of(descriptor);
+  if (socket == INVALID_SOCKET) {
+    return -1;
+  }
+  int error = 0;
+  int length = (int)sizeof(error);
+  if (getsockopt(socket, SOL_SOCKET, SO_ERROR, (char *)&error, &length) != 0) {
+    return -1;
+  }
+  if (error != 0) {
+    WSASetLastError(error);
+    return -1;
+  }
+  return 0;
 }
