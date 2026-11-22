@@ -8,6 +8,9 @@
 #ifndef ECANCELED
 #define ECANCELED 125
 #endif
+#ifndef ETIMEDOUT
+#define ETIMEDOUT 110
+#endif
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -68,6 +71,8 @@ struct stc_coroutine {
   bool finished;
   bool parked;
   bool canceled;
+  bool listed;
+  bool timed_out;
 };
 
 struct stc_watcher {
@@ -142,6 +147,14 @@ static void enqueue_ready(struct ready *item) {
   }
   scheduler()->ready_tail->next = item;
   scheduler()->ready_tail = item;
+}
+
+static void enqueue_coroutine(struct stc_coroutine *coroutine) {
+  if (coroutine->listed) {
+    return;
+  }
+  coroutine->listed = true;
+  enqueue_ready(&coroutine->ready);
 }
 
 static struct ready *dequeue_ready() {
@@ -523,10 +536,22 @@ static void rearm_timer() {
   }
 }
 
+static int arm_earliest() {
+  uint64_t deadline = 0;
+  if (next_deadline(&deadline) == 0) {
+    unreachable();
+  }
+  return arm_timer(&scheduler()->platform, deadline);
+}
+
 static void wake_due() {
   uint64_t now = monotonic_now();
   while (scheduler()->sleep_count > 0 && scheduler()->sleep_heap[1]->deadline <= now) {
-    enqueue_ready(&sleep_pop()->ready);
+    struct stc_coroutine *coroutine = sleep_pop();
+    if (coroutine->park != nullptr && !coroutine->park->resumed) {
+      coroutine->timed_out = true;
+    }
+    enqueue_coroutine(coroutine);
   }
   while (scheduler()->timer_count > 0 && scheduler()->timer_heap[1]->deadline <= now) {
     struct stc_timer *timer = timer_pop();
@@ -595,7 +620,9 @@ struct stc_coroutine *stc_submit(void (*function)(void *), void *argument) {
   coroutine->finished = false;
   coroutine->parked = false;
   coroutine->canceled = false;
-  enqueue_ready(&coroutine->ready);
+  coroutine->listed = false;
+  coroutine->timed_out = false;
+  enqueue_coroutine(coroutine);
   return coroutine;
 }
 
@@ -638,7 +665,8 @@ void stc_stop() {
   while (scheduler()->sleep_count > 0) {
     struct stc_coroutine *coroutine = sleep_pop();
     coroutine->canceled = true;
-    enqueue_ready(&coroutine->ready);
+    coroutine->timed_out = false;
+    enqueue_coroutine(coroutine);
   }
   rearm_timer();
   while (scheduler()->park_head != nullptr) {
@@ -655,7 +683,8 @@ void stc_stop() {
       }
     }
     coroutine->canceled = true;
-    enqueue_ready(&coroutine->ready);
+    coroutine->timed_out = false;
+    enqueue_coroutine(coroutine);
   }
 }
 
@@ -677,7 +706,7 @@ void stc_yield() {
   if (scheduler()->current == nullptr || scheduler()->running_defers) {
     unreachable();
   }
-  enqueue_ready(&scheduler()->current->ready);
+  enqueue_coroutine(scheduler()->current);
   yield_to_scheduler();
 }
 
@@ -690,7 +719,7 @@ int stc_sleep(uint64_t nanoseconds) {
     return -1;
   }
   if (nanoseconds == 0) {
-    enqueue_ready(&self->ready);
+    enqueue_coroutine(self);
     yield_to_scheduler();
     return wait_canceled(self);
   }
@@ -702,7 +731,7 @@ int stc_sleep(uint64_t nanoseconds) {
   if (sleep_insert(self) != 0) {
     return -1;
   }
-  if (self->sleep_index == 1 && arm_timer(&scheduler()->platform, self->deadline) != 0) {
+  if (self->sleep_index == 1 && arm_earliest() != 0) {
     sleep_remove(self);
     return -1;
   }
@@ -742,7 +771,6 @@ void stc_kill(struct stc_coroutine *coroutine) {
   if (!scheduler()->initialized || coroutine == nullptr || coroutine == killer) {
     unreachable();
   }
-  bool parked = coroutine->parked;
   if (coroutine->park != nullptr) {
     cancel_park(coroutine);
   }
@@ -752,8 +780,10 @@ void stc_kill(struct stc_coroutine *coroutine) {
     if (root) {
       rearm_timer();
     }
-  } else if (!parked) {
+  }
+  if (coroutine->listed) {
     remove_ready(&coroutine->ready);
+    coroutine->listed = false;
   }
   if (!coroutine->entered) {
     destroy_coroutine(coroutine);
@@ -982,6 +1012,13 @@ static void resume_io(unsigned readiness, void *argument) {
   }
   park->resumed = true;
   unlink_parked(park->coroutine);
+  if (park->coroutine->sleep_index != 0) {
+    bool root = park->coroutine->sleep_index == 1;
+    sleep_remove(park->coroutine);
+    if (root) {
+      rearm_timer();
+    }
+  }
   for (size_t index = 0; index < park->count; index++) {
     struct io_slot *other = &park->slots[index];
     struct stc_watcher *watcher = other->watcher;
@@ -994,7 +1031,7 @@ static void resume_io(unsigned readiness, void *argument) {
     other->watcher = nullptr;
     stc_unwatch(watcher);
   }
-  enqueue_ready(&park->coroutine->ready);
+  enqueue_coroutine(park->coroutine);
 }
 
 static void cancel_park(struct stc_coroutine *coroutine) {
@@ -1044,7 +1081,63 @@ static struct io_park *create_park(size_t count) {
   return park;
 }
 
-static int park_until(intptr_t descriptor, unsigned readiness) {
+static int absolute_deadline(uint64_t nanoseconds, uint64_t *deadline) {
+  uint64_t now = monotonic_now();
+  if (nanoseconds > UINT64_MAX - now) {
+    return -1;
+  }
+  *deadline = now + nanoseconds;
+  return 0;
+}
+
+static int finish_park(struct stc_coroutine *self) {
+  if (wait_canceled(self) != 0) {
+    self->timed_out = false;
+    if (self->sleep_index != 0) {
+      bool root = self->sleep_index == 1;
+      sleep_remove(self);
+      if (root) {
+        rearm_timer();
+      }
+    }
+    cancel_park(self);
+    return -1;
+  }
+  bool ready = self->park != nullptr && self->park->resumed;
+  bool timed_out = self->timed_out;
+  self->timed_out = false;
+  if (self->sleep_index != 0) {
+    bool root = self->sleep_index == 1;
+    sleep_remove(self);
+    if (root) {
+      rearm_timer();
+    }
+  }
+  cancel_park(self);
+  if (!ready && timed_out) {
+    errno = ETIMEDOUT;
+    return -1;
+  }
+  return 0;
+}
+
+static int arm_park_deadline(struct stc_coroutine *self, const uint64_t *deadline) {
+  if (deadline == nullptr) {
+    return 0;
+  }
+  self->deadline = *deadline;
+  self->timed_out = false;
+  if (sleep_insert(self) != 0) {
+    return -1;
+  }
+  if (self->sleep_index == 1 && arm_earliest() != 0) {
+    sleep_remove(self);
+    return -1;
+  }
+  return 0;
+}
+
+static int park_for(intptr_t descriptor, unsigned readiness, const uint64_t *deadline) {
   struct stc_coroutine *self = require_current();
   if (wait_canceled(self) != 0) {
     return -1;
@@ -1058,13 +1151,16 @@ static int park_until(intptr_t descriptor, unsigned readiness) {
     cancel_park(self);
     return -1;
   }
+  if (arm_park_deadline(self, deadline) != 0) {
+    cancel_park(self);
+    return -1;
+  }
   yield_to_scheduler();
-  int canceled = wait_canceled(self);
-  cancel_park(self);
-  return canceled;
+  return finish_park(self);
 }
 
-static intptr_t await_read(intptr_t descriptor, void *buffer, size_t length) {
+static intptr_t await_read(intptr_t descriptor, void *buffer, size_t length,
+                           const uint64_t *deadline) {
   if (wait_canceled(require_current()) != 0 || enable_nonblocking(descriptor) != 0) {
     return -1;
   }
@@ -1073,13 +1169,14 @@ static intptr_t await_read(intptr_t descriptor, void *buffer, size_t length) {
     if (count >= 0 || !transfer_blocked()) {
       return count;
     }
-    if (park_until(descriptor, stc_readable) != 0) {
+    if (park_for(descriptor, stc_readable, deadline) != 0) {
       return -1;
     }
   }
 }
 
-static intptr_t await_write(intptr_t descriptor, const void *buffer, size_t length) {
+static intptr_t await_write(intptr_t descriptor, const void *buffer, size_t length,
+                            const uint64_t *deadline) {
   if (wait_canceled(require_current()) != 0 || enable_nonblocking(descriptor) != 0) {
     return -1;
   }
@@ -1088,7 +1185,7 @@ static intptr_t await_write(intptr_t descriptor, const void *buffer, size_t leng
     if (count >= 0 || !transfer_blocked()) {
       return count;
     }
-    if (park_until(descriptor, stc_writable) != 0) {
+    if (park_for(descriptor, stc_writable, deadline) != 0) {
       return -1;
     }
   }
@@ -1099,7 +1196,20 @@ intptr_t stc_yield_read(intptr_t descriptor, void *buffer, size_t length) {
   if (length > 0 && buffer == nullptr) {
     unreachable();
   }
-  return await_read(descriptor, buffer, length);
+  return await_read(descriptor, buffer, length, nullptr);
+}
+
+intptr_t stc_yield_read_for(intptr_t descriptor, void *buffer, size_t length,
+                            uint64_t nanoseconds) {
+  uint64_t deadline = 0;
+  require_current();
+  if (length > 0 && buffer == nullptr) {
+    unreachable();
+  }
+  if (absolute_deadline(nanoseconds, &deadline) != 0) {
+    return -1;
+  }
+  return await_read(descriptor, buffer, length, &deadline);
 }
 
 intptr_t stc_yield_write(intptr_t descriptor, const void *buffer, size_t length) {
@@ -1107,10 +1217,23 @@ intptr_t stc_yield_write(intptr_t descriptor, const void *buffer, size_t length)
   if (length > 0 && buffer == nullptr) {
     unreachable();
   }
-  return await_write(descriptor, buffer, length);
+  return await_write(descriptor, buffer, length, nullptr);
 }
 
-intptr_t stc_yield_accept(intptr_t descriptor) {
+intptr_t stc_yield_write_for(intptr_t descriptor, const void *buffer, size_t length,
+                             uint64_t nanoseconds) {
+  uint64_t deadline = 0;
+  require_current();
+  if (length > 0 && buffer == nullptr) {
+    unreachable();
+  }
+  if (absolute_deadline(nanoseconds, &deadline) != 0) {
+    return -1;
+  }
+  return await_write(descriptor, buffer, length, &deadline);
+}
+
+static intptr_t await_accept(intptr_t descriptor, const uint64_t *deadline) {
   if (wait_canceled(require_current()) != 0 || enable_nonblocking(descriptor) != 0) {
     return -1;
   }
@@ -1119,10 +1242,22 @@ intptr_t stc_yield_accept(intptr_t descriptor) {
     if (accepted >= 0 || !transfer_blocked()) {
       return accepted;
     }
-    if (park_until(descriptor, stc_readable) != 0) {
+    if (park_for(descriptor, stc_readable, deadline) != 0) {
       return -1;
     }
   }
+}
+
+intptr_t stc_yield_accept(intptr_t descriptor) {
+  return await_accept(descriptor, nullptr);
+}
+
+intptr_t stc_yield_accept_for(intptr_t descriptor, uint64_t nanoseconds) {
+  uint64_t deadline = 0;
+  if (absolute_deadline(nanoseconds, &deadline) != 0) {
+    return -1;
+  }
+  return await_accept(descriptor, &deadline);
 }
 
 int stc_yield_connect(intptr_t descriptor, const void *address, size_t length) {
@@ -1137,13 +1272,34 @@ int stc_yield_connect(intptr_t descriptor, const void *address, size_t length) {
   if (started == 0) {
     return 0;
   }
-  if (started < 0 || park_until(descriptor, stc_writable) != 0) {
+  if (started < 0 || park_for(descriptor, stc_writable, nullptr) != 0) {
     return -1;
   }
   return transfer_connected(descriptor);
 }
 
-int stc_yield_poll(struct stc_poll *polls, size_t count) {
+int stc_yield_connect_for(intptr_t descriptor, const void *address, size_t length,
+                          uint64_t nanoseconds) {
+  uint64_t deadline = 0;
+  require_current();
+  if (address == nullptr || length == 0) {
+    unreachable();
+  }
+  if (absolute_deadline(nanoseconds, &deadline) != 0 || wait_canceled(scheduler()->current) != 0 ||
+      enable_nonblocking(descriptor) != 0) {
+    return -1;
+  }
+  int started = transfer_connect(descriptor, address, length);
+  if (started == 0) {
+    return 0;
+  }
+  if (started < 0 || park_for(descriptor, stc_writable, &deadline) != 0) {
+    return -1;
+  }
+  return transfer_connected(descriptor);
+}
+
+static int await_poll(struct stc_poll *polls, size_t count, const uint64_t *deadline) {
   struct stc_coroutine *self = require_current();
   if (wait_canceled(self) != 0) {
     return -1;
@@ -1170,8 +1326,20 @@ int stc_yield_poll(struct stc_poll *polls, size_t count) {
       return -1;
     }
   }
+  if (arm_park_deadline(self, deadline) != 0) {
+    cancel_park(self);
+    return -1;
+  }
   yield_to_scheduler();
   if (wait_canceled(self) != 0) {
+    self->timed_out = false;
+    if (self->sleep_index != 0) {
+      bool root = self->sleep_index == 1;
+      sleep_remove(self);
+      if (root) {
+        rearm_timer();
+      }
+    }
     cancel_park(self);
     return -1;
   }
@@ -1182,8 +1350,33 @@ int stc_yield_poll(struct stc_poll *polls, size_t count) {
       ready++;
     }
   }
+  bool timed_out = self->timed_out && !park->resumed;
+  self->timed_out = false;
+  if (self->sleep_index != 0) {
+    bool root = self->sleep_index == 1;
+    sleep_remove(self);
+    if (root) {
+      rearm_timer();
+    }
+  }
   cancel_park(self);
+  if (ready == 0 && timed_out) {
+    errno = ETIMEDOUT;
+    return -1;
+  }
   return ready;
+}
+
+int stc_yield_poll(struct stc_poll *polls, size_t count) {
+  return await_poll(polls, count, nullptr);
+}
+
+int stc_yield_poll_for(struct stc_poll *polls, size_t count, uint64_t nanoseconds) {
+  uint64_t deadline = 0;
+  if (absolute_deadline(nanoseconds, &deadline) != 0) {
+    return -1;
+  }
+  return await_poll(polls, count, &deadline);
 }
 
 struct timer_request {
@@ -1330,6 +1523,7 @@ void stc_run() {
     }
     if (next->kind == ready_coroutine) {
       struct stc_coroutine *coroutine = (struct stc_coroutine *)next;
+      coroutine->listed = false;
       switch_from_scheduler(coroutine);
       if (coroutine->finished) {
         destroy_coroutine(coroutine);

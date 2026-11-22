@@ -135,6 +135,13 @@ void stc_untimer(struct stc_timer *timer);
 intptr_t stc_yield_read(intptr_t descriptor, void *buffer, size_t length);
 
 /**
+ * Read once the descriptor can return bytes, waiting up to nanoseconds.
+ * Zero does not block. The time running out sets errno to ETIMEDOUT.
+ * @return The byte count, 0 at the end, or -1 if the read fails.
+ */
+intptr_t stc_yield_read_for(intptr_t descriptor, void *buffer, size_t length, uint64_t nanoseconds);
+
+/**
  * Write once the descriptor can accept bytes. A short write is returned.
  * The caller's locals stay. The descriptor is made non-blocking.
  * On Windows the descriptor is a socket.
@@ -143,11 +150,26 @@ intptr_t stc_yield_read(intptr_t descriptor, void *buffer, size_t length);
 intptr_t stc_yield_write(intptr_t descriptor, const void *buffer, size_t length);
 
 /**
+ * Write once the descriptor can accept bytes, waiting up to nanoseconds.
+ * Zero does not block. The time running out sets errno to ETIMEDOUT.
+ * @return The byte count, or -1 if the write fails.
+ */
+intptr_t stc_yield_write_for(intptr_t descriptor, const void *buffer, size_t length,
+                             uint64_t nanoseconds);
+
+/**
  * Accept one connection once the listener has one waiting.
  * The listener is made non-blocking. On Windows the descriptor is a socket.
  * @return The accepted descriptor, or -1 if accept fails.
  */
 intptr_t stc_yield_accept(intptr_t descriptor);
+
+/**
+ * Accept one connection, waiting up to nanoseconds.
+ * Zero does not block. The time running out sets errno to ETIMEDOUT.
+ * @return The accepted descriptor, or -1 if accept fails.
+ */
+intptr_t stc_yield_accept_for(intptr_t descriptor, uint64_t nanoseconds);
 
 /**
  * Connect, waiting until the connection completes.
@@ -158,10 +180,26 @@ intptr_t stc_yield_accept(intptr_t descriptor);
 int stc_yield_connect(intptr_t descriptor, const void *address, size_t length);
 
 /**
+ * Connect, waiting up to nanoseconds for the connection to complete.
+ * Zero does not block. The time running out sets errno to ETIMEDOUT.
+ * The connection may still be in progress.
+ * @return 0, or -1 if the connection fails.
+ */
+int stc_yield_connect_for(intptr_t descriptor, const void *address, size_t length,
+                          uint64_t nanoseconds);
+
+/**
  * Wait until any descriptor is ready. stc_poll.readiness selects the
  * conditions, and stc_poll.occurred receives the ones that happened.
  * @return The number that became ready, or -1 if the wait cannot be stored.
  */
 int stc_yield_poll(struct stc_poll *polls, size_t count);
+
+/**
+ * Wait until any descriptor is ready, for up to nanoseconds.
+ * Zero does not block. The time running out sets errno to ETIMEDOUT.
+ * @return The number that became ready, or -1 if the wait cannot be stored.
+ */
+int stc_yield_poll_for(struct stc_poll *polls, size_t count, uint64_t nanoseconds);
 
 #endif /* STC_H */
