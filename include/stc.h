@@ -7,6 +7,7 @@
 struct stc_coroutine;
 struct stc_watcher;
 struct stc_timer;
+struct stc_queue;
 
 enum stc_readiness : unsigned {
   stc_readable     = 0x001,
@@ -33,10 +34,11 @@ int stc_initialize();
 void stc_run();
 
 /**
- * Fail parked sleeps and descriptor waits for the rest of this run.
- * A parked sleep or descriptor wait returns -1 and sets errno to ECANCELED.
- * A sleep or descriptor wait started after this does the same without blocking.
- * stc_yield still yields. Watchers keep running.
+ * Fail parked sleeps, descriptor waits, and queue waits for the rest of this run.
+ * A parked sleep, descriptor wait, or queue push or pull returns -1 and sets errno to ECANCELED.
+ * A sleep, descriptor wait, or queue push or pull started after this does the same without
+ * blocking. A pull of a value already stored still returns it. stc_yield still yields. Watchers
+ * keep running.
  */
 void stc_stop();
 
@@ -88,6 +90,45 @@ void stc_kill(struct stc_coroutine *coroutine);
  * Park until the coroutine finishes or is killed. The handle is then invalid.
  */
 void stc_join(struct stc_coroutine *coroutine);
+
+/**
+ * @return The queue, or nullptr if it cannot be stored.
+ */
+struct stc_queue *stc_queue();
+
+/**
+ * Store a value. Parks while the queue is at its limit.
+ * A limit of zero parks until a pull takes the value.
+ * @return 0, or -1 if it cannot be stored. A closed queue sets errno to EPIPE.
+ * Stopping sets errno to ECANCELED. Allocation failure sets errno to ENOMEM.
+ */
+int stc_push(struct stc_queue *queue, void *value);
+
+/**
+ * Take the next value. Parks while the queue is empty.
+ * A value already stored is returned even after stc_stop.
+ * @return 0, or -1 if the queue is closed and empty or the run is stopping.
+ * A closed queue sets errno to EPIPE. Stopping sets errno to ECANCELED.
+ */
+int stc_pull(struct stc_queue *queue, void **value);
+
+/**
+ * Store at most count values. Zero parks a push until a pull takes the value.
+ * Raising the limit wakes a parked push.
+ */
+void stc_limit(struct stc_queue *queue, size_t count);
+
+/** Remove the limit and wake a parked push. */
+void stc_unlimit(struct stc_queue *queue);
+
+/** Reject further pushes. A pull returns values already stored, then fails. */
+void stc_close(struct stc_queue *queue);
+
+/**
+ * Free a queue. A parked push or pull is a programming error.
+ * The handle is then invalid.
+ */
+void stc_discard(struct stc_queue *queue);
 
 /**
  * Run function for the requested readiness. Combine conditions such as
