@@ -10,6 +10,7 @@
 
 #include <Windows.h>
 #else
+#include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -615,6 +616,244 @@ Ensure(cleanup_runs_after_the_event) {
   close_pair();
 }
 
+static void read_yielding(void *argument) {
+  (void)argument;
+  char byte = 0;
+  intptr_t count = stc_yield_read(fixture()->readable_end, &byte, 1);
+  remember(count == 1 && byte == 'x' ? "read" : "failed");
+}
+
+static void write_after_pause(void *argument) {
+  (void)argument;
+  assert_that(stc_sleep(20ULL * nanoseconds_per_millisecond), is_equal_to(0));
+  assert_that(send_byte(), is_equal_to(0));
+  remember("wrote");
+}
+
+Ensure(yield_read_returns_a_waiting_byte) {
+  require_initialize();
+  assert_that(open_pair(), is_equal_to(0));
+  assert_that(send_byte(), is_equal_to(0));
+  assert_that(stc_submit(read_yielding, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"read"};
+  expect(names, 1);
+  close_pair();
+}
+
+Ensure(yield_read_waits_for_the_byte) {
+  require_initialize();
+  assert_that(open_pair(), is_equal_to(0));
+  assert_that(stc_submit(read_yielding, nullptr), is_non_null);
+  assert_that(stc_submit(write_after_pause, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"wrote", "read"};
+  expect(names, 2);
+  close_pair();
+}
+
+static void read_a_watched_descriptor(void *argument) {
+  (void)argument;
+  char byte = 0;
+  intptr_t count = stc_yield_read(fixture()->readable_end, &byte, 1);
+  remember(count == -1 ? "failed" : "read");
+  stc_unwatch(fixture()->watcher);
+}
+
+Ensure(yield_read_fails_while_a_watcher_owns_the_descriptor) {
+  require_initialize();
+  assert_that(open_pair(), is_equal_to(0));
+  fixture()->watcher =
+      stc_watch(fixture()->readable_end, stc_readable, note_watch, nullptr, nullptr);
+  assert_that(fixture()->watcher, is_non_null);
+  assert_that(stc_submit(read_a_watched_descriptor, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"failed"};
+  expect(names, 1);
+  close_pair();
+}
+
+struct link {
+  intptr_t listener;
+  intptr_t client;
+  intptr_t accepted;
+  struct sockaddr_in address;
+  int connected;
+  intptr_t written;
+  intptr_t read_count;
+  char byte;
+};
+
+static int open_listener(struct link *link) {
+#ifdef _WIN32
+  WSADATA data;
+  if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
+    return -1;
+  }
+  SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (listener == INVALID_SOCKET) {
+    return -1;
+  }
+#else
+  int listener = socket(AF_INET, SOCK_STREAM, 0);
+  if (listener < 0) {
+    return -1;
+  }
+#endif
+  struct sockaddr_in address = {0};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  address.sin_port = 0;
+  if (bind(listener, (struct sockaddr *)&address, sizeof(address)) != 0 ||
+      listen(listener, 1) != 0) {
+#ifdef _WIN32
+    closesocket(listener);
+#else
+    close(listener);
+#endif
+    return -1;
+  }
+#ifdef _WIN32
+  int length = (int)sizeof(address);
+#else
+  socklen_t length = sizeof(address);
+#endif
+  if (getsockname(listener, (struct sockaddr *)&address, &length) != 0) {
+#ifdef _WIN32
+    closesocket(listener);
+#else
+    close(listener);
+#endif
+    return -1;
+  }
+#ifdef _WIN32
+  SOCKET client = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (client == INVALID_SOCKET) {
+    closesocket(listener);
+    return -1;
+  }
+  link->listener = (intptr_t)(uintptr_t)listener;
+  link->client = (intptr_t)(uintptr_t)client;
+#else
+  int client = socket(AF_INET, SOCK_STREAM, 0);
+  if (client < 0) {
+    close(listener);
+    return -1;
+  }
+  link->listener = listener;
+  link->client = client;
+#endif
+  link->address = address;
+  link->accepted = -1;
+  link->connected = -1;
+  return 0;
+}
+
+static void close_link(struct link *link) {
+#ifdef _WIN32
+  closesocket((SOCKET)(uintptr_t)link->listener);
+  closesocket((SOCKET)(uintptr_t)link->client);
+  if (link->accepted >= 0) {
+    closesocket((SOCKET)(uintptr_t)link->accepted);
+  }
+#else
+  close((int)link->listener);
+  close((int)link->client);
+  if (link->accepted >= 0) {
+    close((int)link->accepted);
+  }
+#endif
+}
+
+static void accept_and_read(void *argument) {
+  struct link *link = argument;
+  link->accepted = stc_yield_accept(link->listener);
+  if (link->accepted < 0) {
+    remember("failed");
+    return;
+  }
+  link->read_count = stc_yield_read(link->accepted, &link->byte, 1);
+  remember("read");
+}
+
+static void connect_and_write(void *argument) {
+  struct link *link = argument;
+  link->connected = stc_yield_connect(link->client, &link->address, sizeof(link->address));
+  char byte = 'z';
+  link->written = stc_yield_write(link->client, &byte, 1);
+  remember("wrote");
+}
+
+Ensure(yield_accept_connect_and_transfer_a_byte) {
+  require_initialize();
+  struct link link = {0};
+  assert_that(open_listener(&link), is_equal_to(0));
+  assert_that(stc_submit(accept_and_read, &link), is_non_null);
+  assert_that(stc_submit(connect_and_write, &link), is_non_null);
+  stc_run();
+  assert_that(link.connected, is_equal_to(0));
+  assert_that(link.written, is_equal_to(1));
+  assert_that(link.read_count, is_equal_to(1));
+  assert_that(link.byte, is_equal_to('z'));
+  close_link(&link);
+}
+
+static void poll_the_pair(void *argument) {
+  (void)argument;
+  struct stc_poll polls[2] = {
+      {.descriptor = fixture()->readable_end, .readiness = stc_readable},
+      {.descriptor = fixture()->writable_end, .readiness = stc_readable},
+  };
+  int ready = stc_yield_poll(polls, 2);
+  remember(ready == 1 && (polls[0].occurred & stc_readable) != 0 && polls[1].occurred == 0
+               ? "ready"
+               : "failed");
+}
+
+Ensure(yield_poll_reports_the_readable_descriptor) {
+  require_initialize();
+  assert_that(open_pair(), is_equal_to(0));
+  assert_that(send_byte(), is_equal_to(0));
+  assert_that(stc_submit(poll_the_pair, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"ready"};
+  expect(names, 1);
+  close_pair();
+}
+
+struct parked_read {
+  struct stc_coroutine *coroutine;
+};
+
+static void read_until_killed(void *argument) {
+  (void)argument;
+  assert_that(stc_defer(remember_argument, "defer"), is_equal_to(0));
+  remember("before");
+  char byte = 0;
+  stc_yield_read(fixture()->readable_end, &byte, 1);
+  remember("after");
+}
+
+static void kill_parked_reader(void *argument) {
+  struct parked_read *target = argument;
+  assert_that(stc_sleep(20ULL * nanoseconds_per_millisecond), is_equal_to(0));
+  stc_kill(target->coroutine);
+  remember("killed");
+}
+
+Ensure(kill_of_a_parked_reader_does_not_resume) {
+  require_initialize();
+  assert_that(open_pair(), is_equal_to(0));
+  struct parked_read target = {nullptr};
+  target.coroutine = stc_submit(read_until_killed, nullptr);
+  assert_that(target.coroutine, is_non_null);
+  assert_that(stc_submit(kill_parked_reader, &target), is_non_null);
+  stc_run();
+  const char *names[] = {"before", "defer", "killed"};
+  expect(names, 3);
+  close_pair();
+}
+
 #ifdef _WIN32
 /* cgreen's test process does not inherit SystemRoot, which Winsock requires. */
 static void ensure_system_root(void) {
@@ -659,6 +898,12 @@ int main() {
   add_test(suite, a_watcher_reports_read_and_write_together);
   add_test(suite, unwatch_runs_cleanup);
   add_test(suite, cleanup_runs_after_the_event);
+  add_test(suite, yield_read_returns_a_waiting_byte);
+  add_test(suite, yield_read_waits_for_the_byte);
+  add_test(suite, yield_read_fails_while_a_watcher_owns_the_descriptor);
+  add_test(suite, yield_accept_connect_and_transfer_a_byte);
+  add_test(suite, yield_poll_reports_the_readable_descriptor);
+  add_test(suite, kill_of_a_parked_reader_does_not_resume);
   auto reporter = create_text_reporter();
   int result = run_test_suite(suite, reporter);
   destroy_test_suite(suite);

@@ -83,6 +83,13 @@ int add_watch(struct platform_state *platform, const struct watch_request *reque
 void modify_watch(struct platform_state *platform, const struct watch_request *request);
 void silence_watch(struct platform_state *platform, intptr_t descriptor);
 void remove_watch(struct platform_state *platform, intptr_t descriptor);
+int enable_nonblocking(intptr_t descriptor);
+bool transfer_blocked();
+intptr_t transfer_read(intptr_t descriptor, void *buffer, size_t length);
+intptr_t transfer_write(intptr_t descriptor, const void *buffer, size_t length);
+intptr_t transfer_accept(intptr_t descriptor);
+int transfer_connect(intptr_t descriptor, const void *address, size_t length);
+int transfer_connected(intptr_t descriptor);
 
 size_t page_size();
 void *create_stack(size_t mapping_size);

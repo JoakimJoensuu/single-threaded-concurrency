@@ -3,10 +3,12 @@
 #include "stc.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
 #include <sys/event.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -272,4 +274,119 @@ void remove_watch(struct platform_state *platform, intptr_t descriptor) {
       update_filter(platform, ident, EVFILT_WRITE, false, nullptr) != 0) {
     unreachable();
   }
+}
+
+static int transfer_length(size_t length) {
+  if (length > INT_MAX) {
+    return -1;
+  }
+  return (int)length;
+}
+
+int enable_nonblocking(intptr_t descriptor) {
+  int watched = descriptor_of(descriptor);
+  if (watched < 0) {
+    return -1;
+  }
+  int current = fcntl(watched, F_GETFL);
+  if (current < 0) {
+    return -1;
+  }
+  unsigned flags = (unsigned)current;
+  unsigned nonblocking = (unsigned)O_NONBLOCK;
+  if ((flags & nonblocking) != 0) {
+    return 0;
+  }
+  return fcntl(watched, F_SETFL, (int)(flags | nonblocking)) == -1 ? -1 : 0;
+}
+
+bool transfer_blocked() {
+  return errno == EAGAIN || errno == EWOULDBLOCK;
+}
+
+intptr_t transfer_read(intptr_t descriptor, void *buffer, size_t length) {
+  int watched = descriptor_of(descriptor);
+  int count = transfer_length(length);
+  if (watched < 0 || count < 0) {
+    errno = watched < 0 ? EBADF : EINVAL;
+    return -1;
+  }
+  for (;;) {
+    ssize_t result = read(watched, buffer, (size_t)count);
+    if (result >= 0) {
+      return (intptr_t)result;
+    }
+    if (errno != EINTR) {
+      return -1;
+    }
+  }
+}
+
+intptr_t transfer_write(intptr_t descriptor, const void *buffer, size_t length) {
+  int watched = descriptor_of(descriptor);
+  int count = transfer_length(length);
+  if (watched < 0 || count < 0) {
+    errno = watched < 0 ? EBADF : EINVAL;
+    return -1;
+  }
+  for (;;) {
+    ssize_t result = write(watched, buffer, (size_t)count);
+    if (result >= 0) {
+      return (intptr_t)result;
+    }
+    if (errno != EINTR) {
+      return -1;
+    }
+  }
+}
+
+intptr_t transfer_accept(intptr_t descriptor) {
+  int watched = descriptor_of(descriptor);
+  if (watched < 0) {
+    errno = EBADF;
+    return -1;
+  }
+  for (;;) {
+    int accepted = accept(watched, nullptr, nullptr);
+    if (accepted >= 0) {
+      return accepted;
+    }
+    if (errno != EINTR) {
+      return -1;
+    }
+  }
+}
+
+int transfer_connect(intptr_t descriptor, const void *address, size_t length) {
+  int watched = descriptor_of(descriptor);
+  if (watched < 0 || address == nullptr || length == 0 || length > INT_MAX) {
+    errno = EINVAL;
+    return -1;
+  }
+  int address_length = (int)length;
+  if (connect(watched, address, (socklen_t)address_length) == 0) {
+    return 0;
+  }
+  if (errno == EINPROGRESS || errno == EINTR) {
+    return 1;
+  }
+  return -1;
+}
+
+int transfer_connected(intptr_t descriptor) {
+  int watched = descriptor_of(descriptor);
+  if (watched < 0) {
+    errno = EBADF;
+    return -1;
+  }
+  int error = 0;
+  socklen_t length = sizeof(error);
+  if (getsockopt(watched, SOL_SOCKET, SO_ERROR, &error, &length) != 0) {
+    return -1;
+  }
+  if (error != 0) {
+    errno = error;
+    return -1;
+  }
+  return 0;
 }

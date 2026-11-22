@@ -2,6 +2,7 @@
 
 #include "platform.h"
 
+#include <limits.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -27,6 +28,21 @@ struct ready {
   enum ready_kind kind;
 };
 
+struct io_park;
+
+struct io_slot {
+  struct io_park *park;
+  struct stc_watcher *watcher;
+  unsigned occurred;
+};
+
+struct io_park {
+  struct stc_coroutine *coroutine;
+  struct io_slot *slots;
+  size_t count;
+  bool resumed;
+};
+
 struct stc_coroutine {
   struct ready ready;
   void (*function)(void *);
@@ -38,10 +54,12 @@ struct stc_coroutine {
   size_t stack_size;
   struct deferral *deferrals;
   void *fake_stack;
+  struct io_park *park;
   uint64_t deadline;
   uint32_t sleep_index;
   bool entered;
   bool finished;
+  bool parked;
 };
 
 struct stc_watcher {
@@ -429,9 +447,11 @@ struct stc_coroutine *stc_submit(void (*function)(void *), void *argument) {
   coroutine->ready.next = nullptr;
   coroutine->deferrals = nullptr;
   coroutine->fake_stack = nullptr;
+  coroutine->park = nullptr;
   coroutine->sleep_index = 0;
   coroutine->entered = false;
   coroutine->finished = false;
+  coroutine->parked = false;
   enqueue_ready(&coroutine->ready);
   return coroutine;
 }
@@ -495,10 +515,16 @@ int stc_defer(void (*function)(void *), void *argument) {
   finish_to_scheduler();
 }
 
+static void cancel_park(struct stc_coroutine *coroutine);
+
 void stc_kill(struct stc_coroutine *coroutine) {
   struct stc_coroutine *killer = scheduler()->current;
   if (!scheduler()->initialized || coroutine == nullptr || coroutine == killer) {
     unreachable();
+  }
+  bool parked = coroutine->parked;
+  if (coroutine->park != nullptr) {
+    cancel_park(coroutine);
   }
   if (coroutine->sleep_index != 0) {
     bool root = coroutine->sleep_index == 1;
@@ -506,7 +532,7 @@ void stc_kill(struct stc_coroutine *coroutine) {
     if (root) {
       rearm_timer();
     }
-  } else {
+  } else if (!parked) {
     remove_ready(&coroutine->ready);
   }
   if (!coroutine->entered) {
@@ -725,6 +751,209 @@ void stc_unwatch(struct stc_watcher *watcher) {
     cleanup(argument);
   }
   free(watcher);
+}
+
+static void resume_io(unsigned readiness, void *argument) {
+  struct io_slot *slot = argument;
+  struct io_park *park = slot->park;
+  slot->occurred |= readiness;
+  if (park->resumed) {
+    return;
+  }
+  park->resumed = true;
+  park->coroutine->parked = false;
+  for (size_t index = 0; index < park->count; index++) {
+    struct io_slot *other = &park->slots[index];
+    struct stc_watcher *watcher = other->watcher;
+    if (watcher == nullptr) {
+      continue;
+    }
+    if (watcher->queued) {
+      other->occurred |= watcher->pending;
+    }
+    other->watcher = nullptr;
+    stc_unwatch(watcher);
+  }
+  enqueue_ready(&park->coroutine->ready);
+}
+
+static void cancel_park(struct stc_coroutine *coroutine) {
+  struct io_park *park = coroutine->park;
+  if (park == nullptr) {
+    return;
+  }
+  coroutine->park = nullptr;
+  coroutine->parked = false;
+  for (size_t index = 0; index < park->count; index++) {
+    struct stc_watcher *watcher = park->slots[index].watcher;
+    park->slots[index].watcher = nullptr;
+    if (watcher != nullptr) {
+      stc_unwatch(watcher);
+    }
+  }
+  free(park->slots);
+  free(park);
+}
+
+static struct stc_coroutine *require_current() {
+  struct stc_coroutine *self = scheduler()->current;
+  if (self == nullptr || scheduler()->running_defers) {
+    unreachable();
+  }
+  return self;
+}
+
+static struct io_park *create_park(size_t count) {
+  struct stc_coroutine *self = require_current();
+  struct io_park *park = calloc(1, sizeof(*park));
+  if (park == nullptr) {
+    return nullptr;
+  }
+  park->slots = calloc(count, sizeof(*park->slots));
+  if (park->slots == nullptr) {
+    free(park);
+    return nullptr;
+  }
+  park->coroutine = self;
+  park->count = count;
+  for (size_t index = 0; index < count; index++) {
+    park->slots[index].park = park;
+  }
+  self->park = park;
+  self->parked = true;
+  return park;
+}
+
+static int park_until(intptr_t descriptor, unsigned readiness) {
+  struct io_park *park = create_park(1);
+  if (park == nullptr) {
+    return -1;
+  }
+  struct stc_coroutine *self = park->coroutine;
+  park->slots[0].watcher = stc_watch(descriptor, readiness, resume_io, nullptr, &park->slots[0]);
+  if (park->slots[0].watcher == nullptr) {
+    cancel_park(self);
+    return -1;
+  }
+  yield_to_scheduler();
+  cancel_park(self);
+  return 0;
+}
+
+static intptr_t await_read(intptr_t descriptor, void *buffer, size_t length) {
+  if (enable_nonblocking(descriptor) != 0) {
+    return -1;
+  }
+  for (;;) {
+    intptr_t count = transfer_read(descriptor, buffer, length);
+    if (count >= 0 || !transfer_blocked()) {
+      return count;
+    }
+    if (park_until(descriptor, stc_readable) != 0) {
+      return -1;
+    }
+  }
+}
+
+static intptr_t await_write(intptr_t descriptor, const void *buffer, size_t length) {
+  if (enable_nonblocking(descriptor) != 0) {
+    return -1;
+  }
+  for (;;) {
+    intptr_t count = transfer_write(descriptor, buffer, length);
+    if (count >= 0 || !transfer_blocked()) {
+      return count;
+    }
+    if (park_until(descriptor, stc_writable) != 0) {
+      return -1;
+    }
+  }
+}
+
+intptr_t stc_yield_read(intptr_t descriptor, void *buffer, size_t length) {
+  require_current();
+  if (length > 0 && buffer == nullptr) {
+    unreachable();
+  }
+  return await_read(descriptor, buffer, length);
+}
+
+intptr_t stc_yield_write(intptr_t descriptor, const void *buffer, size_t length) {
+  require_current();
+  if (length > 0 && buffer == nullptr) {
+    unreachable();
+  }
+  return await_write(descriptor, buffer, length);
+}
+
+intptr_t stc_yield_accept(intptr_t descriptor) {
+  require_current();
+  if (enable_nonblocking(descriptor) != 0) {
+    return -1;
+  }
+  for (;;) {
+    intptr_t accepted = transfer_accept(descriptor);
+    if (accepted >= 0 || !transfer_blocked()) {
+      return accepted;
+    }
+    if (park_until(descriptor, stc_readable) != 0) {
+      return -1;
+    }
+  }
+}
+
+int stc_yield_connect(intptr_t descriptor, const void *address, size_t length) {
+  require_current();
+  if (address == nullptr || length == 0) {
+    unreachable();
+  }
+  if (enable_nonblocking(descriptor) != 0) {
+    return -1;
+  }
+  int started = transfer_connect(descriptor, address, length);
+  if (started == 0) {
+    return 0;
+  }
+  if (started < 0 || park_until(descriptor, stc_writable) != 0) {
+    return -1;
+  }
+  return transfer_connected(descriptor);
+}
+
+int stc_yield_poll(struct stc_poll *polls, size_t count) {
+  struct stc_coroutine *self = require_current();
+  if (count == 0) {
+    return 0;
+  }
+  if (polls == nullptr || count > INT_MAX) {
+    unreachable();
+  }
+  for (size_t index = 0; index < count; index++) {
+    require_readiness(polls[index].readiness);
+    polls[index].occurred = 0;
+  }
+  struct io_park *park = create_park(count);
+  if (park == nullptr) {
+    return -1;
+  }
+  for (size_t index = 0; index < count; index++) {
+    park->slots[index].watcher = stc_watch(polls[index].descriptor, polls[index].readiness,
+                                           resume_io, nullptr, &park->slots[index]);
+    if (park->slots[index].watcher == nullptr) {
+      cancel_park(self);
+      return -1;
+    }
+  }
+  yield_to_scheduler();
+  int ready = 0;
+  for (size_t index = 0; index < count; index++) {
+    polls[index].occurred = park->slots[index].occurred;
+    if (polls[index].occurred != 0) {
+      ready++;
+    }
+  }
+  cancel_park(self);
+  return ready;
 }
 
 void stc_run() {
