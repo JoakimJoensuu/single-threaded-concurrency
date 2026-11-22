@@ -16,7 +16,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         id: clang
         with:
           path: ${{ runner.temp }}/clang
@@ -42,7 +42,7 @@ jobs:
               done
           cp -aL /usr/lib/llvm-23/lib/clang "$dest/lib/"
       - if: steps.install.outcome == 'success'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/clang
           key: clang-23.1.0-${{ runner.os }}-tidy-format-v4
