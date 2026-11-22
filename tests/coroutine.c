@@ -3,7 +3,12 @@
 #include <stdint.h>
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <winsock2.h>
+
+#include <Windows.h>
 #else
 #include <sys/socket.h>
 #include <unistd.h>
@@ -304,34 +309,17 @@ static int open_pair() {
     closesocket(listener);
     return -1;
   }
-  WSAEVENT connected = WSACreateEvent();
-  if (connected == WSA_INVALID_EVENT || WSAEventSelect(listener, connected, FD_ACCEPT) != 0 ||
-      WSAEventSelect(client, connected, FD_CONNECT) != 0) {
-    WSACloseEvent(connected);
+  DWORD timeout = 2000;
+  int timeout_size = (int)sizeof timeout;
+  setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, (const char *)&timeout, timeout_size);
+  if (connect(client, (struct sockaddr *)&address, sizeof address) != 0) {
     closesocket(client);
     closesocket(listener);
     return -1;
   }
-  if (connect(client, (struct sockaddr *)&address, sizeof address) != 0 &&
-      WSAGetLastError() != WSAEWOULDBLOCK) {
-    WSACloseEvent(connected);
-    closesocket(client);
-    closesocket(listener);
-    return -1;
-  }
-  if (WaitForSingleObject(connected, 2000) != WAIT_OBJECT_0) {
-    WSACloseEvent(connected);
-    closesocket(client);
-    closesocket(listener);
-    return -1;
-  }
+  timeout = 0;
+  setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, (const char *)&timeout, timeout_size);
   SOCKET server = accept(listener, nullptr, nullptr);
-  WSAEventSelect(listener, nullptr, 0);
-  WSAEventSelect(client, nullptr, 0);
-  if (server != INVALID_SOCKET) {
-    WSAEventSelect(server, nullptr, 0);
-  }
-  WSACloseEvent(connected);
   closesocket(listener);
   if (server == INVALID_SOCKET) {
     closesocket(client);
@@ -627,7 +615,26 @@ Ensure(cleanup_runs_after_the_event) {
   close_pair();
 }
 
+#ifdef _WIN32
+/* cgreen's test process does not inherit SystemRoot, which Winsock requires. */
+static void ensure_system_root(void) {
+  char existing[2];
+  if (GetEnvironmentVariableA("SystemRoot", existing, (DWORD)sizeof existing) > 0) {
+    return;
+  }
+  char directory[MAX_PATH];
+  UINT length = GetWindowsDirectoryA(directory, MAX_PATH);
+  if (length == 0 || MAX_PATH <= length) {
+    return;
+  }
+  SetEnvironmentVariableA("SystemRoot", directory);
+}
+#endif
+
 int main() {
+#ifdef _WIN32
+  ensure_system_root();
+#endif
   auto suite = create_test_suite();
   add_test(suite, initialize_returns_success);
   add_test(suite, run_with_no_coroutines);

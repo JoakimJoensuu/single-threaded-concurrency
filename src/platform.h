@@ -9,10 +9,9 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-// clang-format off
 #include <winsock2.h>
+
 #include <Windows.h>
-// clang-format on
 #endif
 
 enum {
@@ -47,7 +46,7 @@ struct platform_state {
   bool timer_armed;
   uint64_t timer_deadline;
   struct wait_source **watch_sources;
-  SOCKET *watch_sockets;
+  WSAPOLLFD *watch_polls;
   WSAEVENT *watch_events;
   uint8_t *watch_active;
   uint32_t watch_count;
