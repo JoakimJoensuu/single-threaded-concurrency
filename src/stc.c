@@ -640,7 +640,7 @@ void stc_stop() {
     coroutine->canceled = true;
     enqueue_ready(&coroutine->ready);
   }
-  disarm_timer(&scheduler()->platform);
+  rearm_timer();
   while (scheduler()->park_head != nullptr) {
     struct stc_coroutine *coroutine = scheduler()->park_head;
     struct io_park *park = coroutine->park;
@@ -1322,7 +1322,8 @@ void stc_run() {
     }
     struct ready *next = dequeue_ready();
     if (next == nullptr) {
-      if (scheduler()->sleep_count == 0 && scheduler()->watcher_count == 0) {
+      if (scheduler()->sleep_count == 0 && scheduler()->watcher_count == 0 &&
+          scheduler()->timer_count == 0) {
         break;
       }
       continue;

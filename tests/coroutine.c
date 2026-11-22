@@ -1050,7 +1050,9 @@ static void stop_and_remember(void *argument) {
 Ensure(a_timer_still_runs_after_stop) {
   require_initialize();
   assert_that(stc_submit(stop_and_remember, nullptr), is_non_null);
-  assert_that(stc_after(0, remember_fired, nullptr, nullptr), is_non_null);
+  assert_that(stc_after(pause_milliseconds * 1ULL * nanoseconds_per_millisecond, remember_fired,
+                        nullptr, nullptr),
+              is_non_null);
   stc_run();
   const char *names[] = {"stopped", "fired"};
   expect(names, 2);
