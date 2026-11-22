@@ -1386,6 +1386,236 @@ Ensure(stop_leaves_a_join_until_the_coroutine_finishes) {
   expect(names, (int)(sizeof(names) / sizeof(names[0])));
 }
 
+static int was_closed(int result) {
+#ifdef EPIPE
+  return result == -1 && errno == EPIPE ? 1 : 0;
+#else
+  return result == -1 ? 1 : 0;
+#endif
+}
+
+static const char *const words[] = {"a", "b", "c", "d", "e", "f", "g", "h", "i"};
+
+enum { word_count = sizeof(words) / sizeof(words[0]) };
+
+static void push_words(void *argument) {
+  struct stc_queue *queue = argument;
+  for (int index = 0; index < word_count; index++) {
+    assert_that(stc_push(queue, (void *)words[index]), is_equal_to(0));
+  }
+}
+
+static void pull_words(void *argument) {
+  struct stc_queue *queue = argument;
+  for (int index = 0; index < word_count; index++) {
+    void *value = nullptr;
+    assert_that(stc_pull(queue, &value), is_equal_to(0));
+    assert_that(value, is_equal_to_string(words[index]));
+  }
+  remember("ordered");
+}
+
+Ensure(pushes_keep_order) {
+  require_initialize();
+  struct stc_queue *queue = stc_queue();
+  assert_that(queue, is_non_null);
+  assert_that(stc_submit(push_words, queue), is_non_null);
+  assert_that(stc_submit(pull_words, queue), is_non_null);
+  stc_run();
+  const char *names[] = {"ordered"};
+  expect(names, 1);
+  stc_discard(queue);
+}
+
+static void pull_one(void *argument) {
+  struct stc_queue *queue = argument;
+  void *value = nullptr;
+  remember("pulling");
+  assert_that(stc_pull(queue, &value), is_equal_to(0));
+  remember(value);
+}
+
+static void push_one(void *argument) {
+  struct stc_queue *queue = argument;
+  assert_that(stc_push(queue, "got"), is_equal_to(0));
+  remember("pushed");
+}
+
+Ensure(pull_waits_until_a_value_is_pushed) {
+  require_initialize();
+  struct stc_queue *queue = stc_queue();
+  assert_that(queue, is_non_null);
+  assert_that(stc_submit(pull_one, queue), is_non_null);
+  assert_that(stc_submit(push_one, queue), is_non_null);
+  stc_run();
+  const char *names[] = {"pulling", "pushed", "got"};
+  expect(names, 3);
+  stc_discard(queue);
+}
+
+static void push_two_with_limit(void *argument) {
+  struct stc_queue *queue = argument;
+  stc_limit(queue, 1);
+  assert_that(stc_push(queue, "one"), is_equal_to(0));
+  remember("pushed-one");
+  assert_that(stc_push(queue, "two"), is_equal_to(0));
+  remember("pushed-two");
+}
+
+static void pull_two(void *argument) {
+  struct stc_queue *queue = argument;
+  void *value = nullptr;
+  assert_that(stc_pull(queue, &value), is_equal_to(0));
+  remember(value);
+  assert_that(stc_pull(queue, &value), is_equal_to(0));
+  remember(value);
+}
+
+Ensure(limit_parks_a_push_until_a_pull) {
+  require_initialize();
+  struct stc_queue *queue = stc_queue();
+  assert_that(queue, is_non_null);
+  assert_that(stc_submit(push_two_with_limit, queue), is_non_null);
+  assert_that(stc_submit(pull_two, queue), is_non_null);
+  stc_run();
+  const char *names[] = {"pushed-one", "one", "pushed-two", "two"};
+  expect(names, 4);
+  stc_discard(queue);
+}
+
+static void push_directly(void *argument) {
+  struct stc_queue *queue = argument;
+  stc_limit(queue, 0);
+  remember("pushing");
+  assert_that(stc_push(queue, "value"), is_equal_to(0));
+  remember("pushed");
+}
+
+static void pull_directly(void *argument) {
+  struct stc_queue *queue = argument;
+  void *value = nullptr;
+  remember("pulling");
+  assert_that(stc_pull(queue, &value), is_equal_to(0));
+  remember(value);
+}
+
+Ensure(a_zero_limit_hands_the_value_to_a_pull) {
+  require_initialize();
+  struct stc_queue *queue = stc_queue();
+  assert_that(queue, is_non_null);
+  assert_that(stc_submit(push_directly, queue), is_non_null);
+  assert_that(stc_submit(pull_directly, queue), is_non_null);
+  stc_run();
+  const char *names[] = {"pushing", "pulling", "value", "pushed"};
+  expect(names, 4);
+  stc_discard(queue);
+}
+
+static void push_and_close(void *argument) {
+  struct stc_queue *queue = argument;
+  assert_that(stc_push(queue, "kept"), is_equal_to(0));
+  stc_close(queue);
+  remember(was_closed(stc_push(queue, "late")) != 0 ? "closed" : "open");
+}
+
+static void pull_until_closed(void *argument) {
+  struct stc_queue *queue = argument;
+  void *value = nullptr;
+  assert_that(stc_pull(queue, &value), is_equal_to(0));
+  remember(value);
+  remember(was_closed(stc_pull(queue, &value)) != 0 ? "ended" : "open");
+}
+
+Ensure(close_returns_stored_values_then_ends) {
+  require_initialize();
+  struct stc_queue *queue = stc_queue();
+  assert_that(queue, is_non_null);
+  assert_that(stc_submit(push_and_close, queue), is_non_null);
+  assert_that(stc_submit(pull_until_closed, queue), is_non_null);
+  stc_run();
+  const char *names[] = {"closed", "kept", "ended"};
+  expect(names, 3);
+  stc_discard(queue);
+}
+
+static void pull_until_stopped(void *argument) {
+  struct stc_queue *queue = argument;
+  void *value = nullptr;
+  remember("pulling");
+  remember(was_canceled(stc_pull(queue, &value)) != 0 ? "canceled" : "pulled");
+}
+
+Ensure(stop_cancels_a_parked_pull) {
+  require_initialize();
+  struct stc_queue *queue = stc_queue();
+  assert_that(queue, is_non_null);
+  assert_that(stc_submit(pull_until_stopped, queue), is_non_null);
+  assert_that(stc_submit(remember_stop, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"pulling", "stopping", "canceled"};
+  expect(names, 3);
+  stc_discard(queue);
+}
+
+static void push_kept(void *argument) {
+  struct stc_queue *queue = argument;
+  assert_that(stc_push(queue, "kept"), is_equal_to(0));
+}
+
+static void pull_kept_then_stop(void *argument) {
+  struct stc_queue *queue = argument;
+  void *value = nullptr;
+  assert_that(stc_pull(queue, &value), is_equal_to(0));
+  remember(value);
+  remember(was_canceled(stc_pull(queue, &value)) != 0 ? "canceled" : "pulled");
+}
+
+Ensure(stop_leaves_a_stored_value) {
+  require_initialize();
+  struct stc_queue *queue = stc_queue();
+  assert_that(queue, is_non_null);
+  assert_that(stc_submit(push_kept, queue), is_non_null);
+  assert_that(stc_submit(pull_kept_then_stop, queue), is_non_null);
+  assert_that(stc_submit(remember_stop, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"kept", "stopping", "canceled"};
+  expect(names, 3);
+  stc_discard(queue);
+}
+
+static void push_at_zero_until_unlimited(void *argument) {
+  struct stc_queue *queue = argument;
+  stc_limit(queue, 0);
+  assert_that(stc_push(queue, "later"), is_equal_to(0));
+  remember("pushed");
+}
+
+static void remove_the_limit(void *argument) {
+  struct stc_queue *queue = argument;
+  stc_unlimit(queue);
+  remember("unlimited");
+}
+
+static void pull_later(void *argument) {
+  struct stc_queue *queue = argument;
+  void *value = nullptr;
+  assert_that(stc_pull(queue, &value), is_equal_to(0));
+  remember(value);
+}
+
+Ensure(unlimit_wakes_a_parked_push) {
+  require_initialize();
+  struct stc_queue *queue = stc_queue();
+  assert_that(queue, is_non_null);
+  assert_that(stc_submit(push_at_zero_until_unlimited, queue), is_non_null);
+  assert_that(stc_submit(remove_the_limit, queue), is_non_null);
+  assert_that(stc_submit(pull_later, queue), is_non_null);
+  stc_run();
+  const char *names[] = {"unlimited", "pushed", "later"};
+  expect(names, 3);
+  stc_discard(queue);
+}
+
 #ifdef _WIN32
 /* cgreen's test process does not inherit SystemRoot, which Winsock requires. */
 static void ensure_system_root(void) {
@@ -1461,6 +1691,14 @@ int main() {
   add_test(suite, kill_wakes_a_joiner);
   add_test(suite, kill_before_start_wakes_a_joiner);
   add_test(suite, stop_leaves_a_join_until_the_coroutine_finishes);
+  add_test(suite, pushes_keep_order);
+  add_test(suite, pull_waits_until_a_value_is_pushed);
+  add_test(suite, limit_parks_a_push_until_a_pull);
+  add_test(suite, a_zero_limit_hands_the_value_to_a_pull);
+  add_test(suite, close_returns_stored_values_then_ends);
+  add_test(suite, stop_cancels_a_parked_pull);
+  add_test(suite, stop_leaves_a_stored_value);
+  add_test(suite, unlimit_wakes_a_parked_push);
   auto reporter = create_text_reporter();
   int result = run_test_suite(suite, reporter);
   destroy_test_suite(suite);

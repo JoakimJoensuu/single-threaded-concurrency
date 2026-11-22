@@ -11,6 +11,12 @@
 #ifndef ETIMEDOUT
 #define ETIMEDOUT 110
 #endif
+#ifndef EPIPE
+#define EPIPE 32
+#endif
+#ifndef ENOMEM
+#define ENOMEM 12
+#endif
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -68,6 +74,11 @@ struct stc_coroutine {
   struct stc_coroutine *join_head;
   struct stc_coroutine *join_next;
   struct stc_coroutine *joining;
+  struct stc_queue *queue_wait;
+  struct stc_coroutine *queue_next;
+  void *queue_value;
+  bool pushing;
+  bool accepted;
   uint64_t deadline;
   uint32_t sleep_index;
   bool entered;
@@ -120,6 +131,7 @@ struct scheduler {
   struct stc_coroutine *park_head;
   struct stc_coroutine **sleep_heap;
   struct stc_timer **timer_heap;
+  struct stc_queue *queues;
   struct platform_state platform;
   size_t stack_limit;
   struct stc_timer *firing;
@@ -129,6 +141,7 @@ struct scheduler {
   uint32_t timer_capacity;
   uint32_t watcher_count;
   uint32_t join_count;
+  uint32_t queue_count;
   bool running;
   bool running_defers;
   bool stopping;
@@ -183,7 +196,8 @@ static void free_deferrals(struct stc_coroutine *coroutine) {
 }
 
 static void destroy_coroutine(struct stc_coroutine *coroutine) {
-  if (coroutine->join_head != nullptr || coroutine->joining != nullptr) {
+  if (coroutine->join_head != nullptr || coroutine->joining != nullptr ||
+      coroutine->queue_wait != nullptr) {
     unreachable();
   }
   free_deferrals(coroutine);
@@ -669,6 +683,11 @@ struct stc_coroutine *stc_submit(void (*function)(void *), void *argument) {
   coroutine->join_head = nullptr;
   coroutine->join_next = nullptr;
   coroutine->joining = nullptr;
+  coroutine->queue_wait = nullptr;
+  coroutine->queue_next = nullptr;
+  coroutine->queue_value = nullptr;
+  coroutine->pushing = false;
+  coroutine->accepted = false;
   coroutine->sleep_index = 0;
   coroutine->entered = false;
   coroutine->finished = false;
@@ -711,6 +730,8 @@ static int wait_canceled(struct stc_coroutine *coroutine) {
   return -1;
 }
 
+static void cancel_queue_waits();
+
 void stc_stop() {
   if (!scheduler()->running || scheduler()->running_defers) {
     unreachable();
@@ -740,6 +761,7 @@ void stc_stop() {
     coroutine->timed_out = false;
     enqueue_coroutine(coroutine);
   }
+  cancel_queue_waits();
 }
 
 int stc_stopping() {
@@ -819,6 +841,7 @@ int stc_defer(void (*function)(void *), void *argument) {
 }
 
 static void cancel_park(struct stc_coroutine *coroutine);
+static void leave_queue(struct stc_coroutine *coroutine);
 
 void stc_kill(struct stc_coroutine *coroutine) {
   struct stc_coroutine *killer = scheduler()->current;
@@ -828,6 +851,7 @@ void stc_kill(struct stc_coroutine *coroutine) {
   if (coroutine->park != nullptr) {
     cancel_park(coroutine);
   }
+  leave_queue(coroutine);
   if (coroutine->sleep_index != 0) {
     bool root = coroutine->sleep_index == 1;
     sleep_remove(coroutine);
@@ -1573,12 +1597,312 @@ static void run_timer(struct stc_timer *timer) {
   }
 }
 
+enum { initial_queue_capacity = 8 };
+
+struct stc_queue {
+  void **slots;
+  size_t capacity;
+  size_t head;
+  size_t count;
+  size_t limit;
+  struct stc_queue *next;
+  struct stc_coroutine *pushers;
+  struct stc_coroutine *pullers;
+  bool limited;
+  bool closed;
+};
+
+static void append_waiter(struct stc_coroutine **head, struct stc_coroutine *coroutine) {
+  coroutine->queue_next = nullptr;
+  while (*head != nullptr) {
+    head = &(*head)->queue_next;
+  }
+  *head = coroutine;
+}
+
+static struct stc_coroutine *take_waiter(struct stc_coroutine **head) {
+  struct stc_coroutine *coroutine = *head;
+  *head = coroutine->queue_next;
+  coroutine->queue_next = nullptr;
+  coroutine->queue_wait = nullptr;
+  if (scheduler()->queue_count == 0) {
+    unreachable();
+  }
+  scheduler()->queue_count--;
+  return coroutine;
+}
+
+static void leave_queue(struct stc_coroutine *coroutine) {
+  struct stc_queue *queue = coroutine->queue_wait;
+  if (queue == nullptr) {
+    return;
+  }
+  struct stc_coroutine **link = coroutine->pushing ? &queue->pushers : &queue->pullers;
+  while (*link != nullptr) {
+    if (*link == coroutine) {
+      *link = coroutine->queue_next;
+      coroutine->queue_next = nullptr;
+      coroutine->queue_wait = nullptr;
+      if (scheduler()->queue_count == 0) {
+        unreachable();
+      }
+      scheduler()->queue_count--;
+      return;
+    }
+    link = &(*link)->queue_next;
+  }
+  unreachable();
+}
+
+static void cancel_queue_waits() {
+  struct stc_queue *queue = scheduler()->queues;
+  while (queue != nullptr) {
+    while (queue->pushers != nullptr) {
+      struct stc_coroutine *coroutine = take_waiter(&queue->pushers);
+      coroutine->accepted = false;
+      coroutine->canceled = true;
+      enqueue_coroutine(coroutine);
+    }
+    while (queue->pullers != nullptr) {
+      struct stc_coroutine *coroutine = take_waiter(&queue->pullers);
+      coroutine->accepted = false;
+      coroutine->canceled = true;
+      enqueue_coroutine(coroutine);
+    }
+    queue = queue->next;
+  }
+}
+
+static void release_waiters(struct stc_coroutine **head) {
+  while (*head != nullptr) {
+    struct stc_coroutine *coroutine = take_waiter(head);
+    coroutine->accepted = false;
+    enqueue_coroutine(coroutine);
+  }
+}
+
+static bool room_for_another(const struct stc_queue *queue) {
+  if (!queue->limited) {
+    return true;
+  }
+  return queue->count < queue->limit;
+}
+
+static void wake_next_pusher(struct stc_queue *queue) {
+  if (queue->pushers == nullptr || !room_for_another(queue)) {
+    return;
+  }
+  struct stc_coroutine *pusher = take_waiter(&queue->pushers);
+  pusher->accepted = false;
+  enqueue_coroutine(pusher);
+}
+
+static int grow_queue(struct stc_queue *queue) {
+  size_t capacity = initial_queue_capacity;
+  if (queue->capacity != 0) {
+    if (queue->capacity > SIZE_MAX / 2) {
+      errno = ENOMEM;
+      return -1;
+    }
+    capacity = queue->capacity * 2;
+  }
+  if (queue->limited && capacity > queue->limit) {
+    capacity = queue->limit;
+  }
+  if (capacity <= queue->capacity || capacity > SIZE_MAX / sizeof(void *)) {
+    errno = ENOMEM;
+    return -1;
+  }
+  void **slots = (void **)malloc(capacity * sizeof(*slots));
+  if (slots == nullptr) {
+    errno = ENOMEM;
+    return -1;
+  }
+  for (size_t index = 0; index < queue->count; index++) {
+    slots[index] = queue->slots[(queue->head + index) % queue->capacity];
+  }
+  free((void *)queue->slots);
+  queue->slots = slots;
+  queue->head = 0;
+  queue->capacity = capacity;
+  return 0;
+}
+
+static int store_value(struct stc_queue *queue, void *value) {
+  if (queue->count == queue->capacity && grow_queue(queue) != 0) {
+    return -1;
+  }
+  queue->slots[(queue->head + queue->count) % queue->capacity] = value;
+  queue->count++;
+  return 0;
+}
+
+static void *take_stored(struct stc_queue *queue) {
+  void *value = queue->slots[queue->head];
+  queue->count--;
+  queue->head++;
+  if (queue->head == queue->capacity) {
+    queue->head = 0;
+  }
+  return value;
+}
+
+static bool hand_to_puller(struct stc_queue *queue, void *value) {
+  if (queue->pullers == nullptr) {
+    return false;
+  }
+  if (queue->count != 0) {
+    unreachable();
+  }
+  struct stc_coroutine *puller = take_waiter(&queue->pullers);
+  puller->queue_value = value;
+  puller->accepted = true;
+  enqueue_coroutine(puller);
+  return true;
+}
+
+static void park_on_queue(struct stc_queue *queue, struct stc_coroutine *self, bool pushing,
+                          void *value) {
+  if (scheduler()->queue_count == UINT32_MAX) {
+    unreachable();
+  }
+  self->queue_wait = queue;
+  self->queue_value = value;
+  self->pushing = pushing;
+  self->accepted = false;
+  append_waiter(pushing ? &queue->pushers : &queue->pullers, self);
+  scheduler()->queue_count++;
+  yield_to_scheduler();
+}
+
+struct stc_queue *stc_queue() {
+  if (!scheduler()->initialized || scheduler()->running_defers) {
+    unreachable();
+  }
+  struct stc_queue *queue = calloc(1, sizeof(*queue));
+  if (queue == nullptr) {
+    return nullptr;
+  }
+  queue->next = scheduler()->queues;
+  scheduler()->queues = queue;
+  return queue;
+}
+
+int stc_push(struct stc_queue *queue, void *value) {
+  struct stc_coroutine *self = require_current();
+  if (queue == nullptr) {
+    unreachable();
+  }
+  for (;;) {
+    if (wait_canceled(self) != 0) {
+      return -1;
+    }
+    if (queue->closed) {
+      errno = EPIPE;
+      return -1;
+    }
+    if (hand_to_puller(queue, value)) {
+      return 0;
+    }
+    if (room_for_another(queue)) {
+      if (store_value(queue, value) != 0) {
+        return -1;
+      }
+      wake_next_pusher(queue);
+      return 0;
+    }
+    park_on_queue(queue, self, true, value);
+    if (self->accepted) {
+      return 0;
+    }
+  }
+}
+
+int stc_pull(struct stc_queue *queue, void **value) {
+  struct stc_coroutine *self = require_current();
+  if (queue == nullptr || value == nullptr) {
+    unreachable();
+  }
+  for (;;) {
+    if (queue->count > 0) {
+      *value = take_stored(queue);
+      wake_next_pusher(queue);
+      return 0;
+    }
+    if (queue->pushers != nullptr) {
+      struct stc_coroutine *pusher = take_waiter(&queue->pushers);
+      *value = pusher->queue_value;
+      pusher->accepted = true;
+      enqueue_coroutine(pusher);
+      return 0;
+    }
+    if (wait_canceled(self) != 0) {
+      return -1;
+    }
+    if (queue->closed) {
+      errno = EPIPE;
+      return -1;
+    }
+    park_on_queue(queue, self, false, nullptr);
+    if (self->accepted) {
+      *value = self->queue_value;
+      return 0;
+    }
+  }
+}
+
+void stc_limit(struct stc_queue *queue, size_t count) {
+  if (!scheduler()->initialized || scheduler()->running_defers || queue == nullptr) {
+    unreachable();
+  }
+  queue->limited = true;
+  queue->limit = count;
+  wake_next_pusher(queue);
+}
+
+void stc_unlimit(struct stc_queue *queue) {
+  if (!scheduler()->initialized || scheduler()->running_defers || queue == nullptr) {
+    unreachable();
+  }
+  queue->limited = false;
+  wake_next_pusher(queue);
+}
+
+void stc_close(struct stc_queue *queue) {
+  if (!scheduler()->initialized || scheduler()->running_defers || queue == nullptr) {
+    unreachable();
+  }
+  queue->closed = true;
+  release_waiters(&queue->pushers);
+  if (queue->count == 0) {
+    release_waiters(&queue->pullers);
+  }
+}
+
+void stc_discard(struct stc_queue *queue) {
+  if (!scheduler()->initialized || queue == nullptr || queue->pushers != nullptr ||
+      queue->pullers != nullptr) {
+    unreachable();
+  }
+  struct stc_queue **link = &scheduler()->queues;
+  while (*link != nullptr) {
+    if (*link == queue) {
+      *link = queue->next;
+      free((void *)queue->slots);
+      free(queue);
+      return;
+    }
+    link = &(*link)->next;
+  }
+  unreachable();
+}
+
 static bool run_can_return() {
   if (scheduler()->sleep_count != 0 || scheduler()->watcher_count != 0 ||
       scheduler()->timer_count != 0) {
     return false;
   }
-  if (scheduler()->join_count != 0) {
+  if (scheduler()->join_count != 0 || scheduler()->queue_count != 0) {
     unreachable();
   }
   return true;
