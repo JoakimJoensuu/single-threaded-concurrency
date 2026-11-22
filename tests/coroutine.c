@@ -1,5 +1,14 @@
 #include "stc.h"
 
+#include <stdint.h>
+
+#ifdef _WIN32
+#include <winsock2.h>
+#else
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
 #include <cgreen/assertions.h>
 #include <cgreen/constraint_syntax_helpers.h>
 #include <cgreen/reporter.h>
@@ -254,6 +263,355 @@ Ensure(kill_of_a_sleeper_does_not_resume) {
   expect(names, (int)(sizeof(names) / sizeof(names[0])));
 }
 
+struct watch_fixture {
+  intptr_t readable_end;
+  intptr_t writable_end;
+  struct stc_watcher *watcher;
+  int ticks;
+};
+
+static struct watch_fixture *fixture() {
+  static struct watch_fixture current;
+  return &current;
+}
+
+static int open_pair() {
+#ifdef _WIN32
+  WSADATA data;
+  if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
+    return -1;
+  }
+  SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (listener == INVALID_SOCKET) {
+    return -1;
+  }
+  struct sockaddr_in address = {0};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  address.sin_port = 0;
+  if (bind(listener, (struct sockaddr *)&address, sizeof address) != 0 ||
+      listen(listener, 1) != 0) {
+    closesocket(listener);
+    return -1;
+  }
+  int length = (int)sizeof address;
+  if (getsockname(listener, (struct sockaddr *)&address, &length) != 0) {
+    closesocket(listener);
+    return -1;
+  }
+  SOCKET client = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (client == INVALID_SOCKET) {
+    closesocket(listener);
+    return -1;
+  }
+  u_long nonblocking = 1;
+  /* FIONBIO expands through a size_t-to-long conversion. */
+  ioctlsocket(client, (long)0x8004667EU, &nonblocking);
+  if (connect(client, (struct sockaddr *)&address, sizeof address) != 0 &&
+      WSAGetLastError() != WSAEWOULDBLOCK) {
+    closesocket(client);
+    closesocket(listener);
+    return -1;
+  }
+  SOCKET server = accept(listener, nullptr, nullptr);
+  closesocket(listener);
+  if (server == INVALID_SOCKET) {
+    closesocket(client);
+    return -1;
+  }
+  nonblocking = 0;
+  ioctlsocket(client, (long)0x8004667EU, &nonblocking);
+  ioctlsocket(server, (long)0x8004667EU, &nonblocking);
+  fixture()->readable_end = (intptr_t)(uintptr_t)server;
+  fixture()->writable_end = (intptr_t)(uintptr_t)client;
+  return 0;
+#else
+  int descriptors[2];
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, descriptors) != 0) {
+    return -1;
+  }
+  fixture()->readable_end = descriptors[0];
+  fixture()->writable_end = descriptors[1];
+  return 0;
+#endif
+}
+
+static void close_pair() {
+#ifdef _WIN32
+  closesocket((SOCKET)(uintptr_t)fixture()->readable_end);
+  closesocket((SOCKET)(uintptr_t)fixture()->writable_end);
+#else
+  close((int)fixture()->readable_end);
+  close((int)fixture()->writable_end);
+#endif
+}
+
+static int send_byte() {
+  char byte = 'x';
+#ifdef _WIN32
+  return send((SOCKET)(uintptr_t)fixture()->writable_end, &byte, 1, 0) == 1 ? 0 : -1;
+#else
+  return send((int)fixture()->writable_end, &byte, 1, 0) == 1 ? 0 : -1;
+#endif
+}
+
+static int read_byte() {
+  char byte = 0;
+#ifdef _WIN32
+  return recv((SOCKET)(uintptr_t)fixture()->readable_end, &byte, 1, 0) == 1 ? 0 : -1;
+#else
+  return recv((int)fixture()->readable_end, &byte, 1, 0) == 1 ? 0 : -1;
+#endif
+}
+
+static void note_watch(unsigned readiness, void *argument) {
+  (void)readiness;
+  (void)argument;
+  remember("watch");
+}
+
+static void consume_watch(unsigned readiness, void *argument) {
+  (void)readiness;
+  (void)argument;
+  assert_that(read_byte(), is_equal_to(0));
+  remember("watch");
+  stc_unwatch(fixture()->watcher);
+}
+
+static void unwatch_and_finish(void *argument) {
+  (void)argument;
+  remember("ran");
+  stc_unwatch(fixture()->watcher);
+}
+
+static void write_after_sleep(void *argument) {
+  (void)argument;
+  assert_that(stc_sleep(20ULL * nanoseconds_per_millisecond), is_equal_to(0));
+  assert_that(send_byte(), is_equal_to(0));
+  remember("wrote");
+}
+
+static void tick(void *argument) {
+  (void)argument;
+  for (;;) {
+    remember("tick");
+    fixture()->ticks++;
+    if (fixture()->ticks == 2) {
+      stc_unwatch(fixture()->watcher);
+      return;
+    }
+    stc_yield();
+  }
+}
+
+Ensure(watcher_runs_when_the_descriptor_is_readable) {
+  require_initialize();
+  assert_that(open_pair(), is_equal_to(0));
+  fixture()->watcher =
+      stc_watch(fixture()->readable_end, stc_readable, consume_watch, nullptr, nullptr);
+  assert_that(fixture()->watcher, is_non_null);
+  assert_that(send_byte(), is_equal_to(0));
+  stc_run();
+  const char *names[] = {"watch"};
+  expect(names, 1);
+  close_pair();
+}
+
+Ensure(watcher_waits_until_the_descriptor_is_readable) {
+  require_initialize();
+  assert_that(open_pair(), is_equal_to(0));
+  assert_that(stc_submit(write_after_sleep, nullptr), is_non_null);
+  fixture()->watcher =
+      stc_watch(fixture()->readable_end, stc_readable, consume_watch, nullptr, nullptr);
+  assert_that(fixture()->watcher, is_non_null);
+  stc_run();
+  const char *names[] = {"wrote", "watch"};
+  expect(names, 2);
+  close_pair();
+}
+
+Ensure(unwatch_before_readiness_does_not_run) {
+  require_initialize();
+  assert_that(open_pair(), is_equal_to(0));
+  fixture()->watcher =
+      stc_watch(fixture()->readable_end, stc_readable, note_watch, nullptr, nullptr);
+  assert_that(fixture()->watcher, is_non_null);
+  assert_that(stc_submit(unwatch_and_finish, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"ran"};
+  expect(names, 1);
+  close_pair();
+}
+
+Ensure(a_second_watch_of_a_descriptor_fails) {
+  require_initialize();
+  assert_that(open_pair(), is_equal_to(0));
+  fixture()->watcher =
+      stc_watch(fixture()->readable_end, stc_readable, note_watch, nullptr, nullptr);
+  assert_that(fixture()->watcher, is_non_null);
+  assert_that(stc_watch(fixture()->readable_end, stc_readable, note_watch, nullptr, nullptr),
+              is_null);
+  stc_unwatch(fixture()->watcher);
+  stc_run();
+  assert_that(trace()->count, is_equal_to(0));
+  close_pair();
+}
+
+Ensure(a_readable_watcher_does_not_skip_a_coroutine) {
+  require_initialize();
+  fixture()->ticks = 0;
+  assert_that(open_pair(), is_equal_to(0));
+  assert_that(stc_submit(tick, nullptr), is_non_null);
+  fixture()->watcher =
+      stc_watch(fixture()->readable_end, stc_readable, note_watch, nullptr, nullptr);
+  assert_that(fixture()->watcher, is_non_null);
+  assert_that(send_byte(), is_equal_to(0));
+  stc_run();
+  const char *names[] = {"tick", "watch", "tick"};
+  expect(names, 3);
+  close_pair();
+}
+
+static void remember_readiness(unsigned readiness, void *argument) {
+  (void)argument;
+  if ((readiness & stc_readable) != 0 && (readiness & stc_writable) != 0) {
+    remember("both");
+  } else if ((readiness & stc_writable) != 0) {
+    remember("writable");
+  } else {
+    remember("readable");
+  }
+  stc_unwatch(fixture()->watcher);
+}
+
+static void modify_to_writable(void *argument) {
+  (void)argument;
+  stc_modify(fixture()->watcher, stc_writable);
+  remember("modified");
+}
+
+static void note_once(unsigned readiness, void *argument) {
+  (void)readiness;
+  (void)argument;
+  remember("once");
+}
+
+static void yield_twice(void *argument) {
+  (void)argument;
+  remember("tick");
+  stc_yield();
+  remember("tick");
+  stc_yield();
+  remember("tick");
+  stc_unwatch(fixture()->watcher);
+}
+
+static void tick_past_edge(void *argument) {
+  (void)argument;
+  for (;;) {
+    remember("tick");
+    fixture()->ticks++;
+    if (fixture()->ticks == 3) {
+      stc_unwatch(fixture()->watcher);
+      return;
+    }
+    stc_yield();
+  }
+}
+
+Ensure(an_edge_watcher_runs_once_while_data_remains) {
+  require_initialize();
+  fixture()->ticks = 0;
+  assert_that(open_pair(), is_equal_to(0));
+  assert_that(stc_submit(tick_past_edge, nullptr), is_non_null);
+  fixture()->watcher =
+      stc_watch(fixture()->readable_end, stc_readable | stc_edge, note_watch, nullptr, nullptr);
+  assert_that(fixture()->watcher, is_non_null);
+  assert_that(send_byte(), is_equal_to(0));
+  stc_run();
+  const char *names[] = {"tick", "watch", "tick", "tick"};
+  expect(names, 4);
+  close_pair();
+}
+
+Ensure(a_oneshot_watcher_runs_once) {
+  require_initialize();
+  assert_that(open_pair(), is_equal_to(0));
+  assert_that(stc_submit(yield_twice, nullptr), is_non_null);
+  fixture()->watcher =
+      stc_watch(fixture()->readable_end, stc_readable | stc_once, note_once, nullptr, nullptr);
+  assert_that(fixture()->watcher, is_non_null);
+  assert_that(send_byte(), is_equal_to(0));
+  stc_run();
+  const char *names[] = {"tick", "once", "tick", "tick"};
+  expect(names, 4);
+  close_pair();
+}
+
+Ensure(modify_changes_the_watcher_to_writable) {
+  require_initialize();
+  assert_that(open_pair(), is_equal_to(0));
+  assert_that(stc_submit(modify_to_writable, nullptr), is_non_null);
+  fixture()->watcher =
+      stc_watch(fixture()->readable_end, stc_readable, remember_readiness, nullptr, nullptr);
+  assert_that(fixture()->watcher, is_non_null);
+  stc_run();
+  const char *names[] = {"modified", "writable"};
+  expect(names, 2);
+  close_pair();
+}
+
+Ensure(a_watcher_reports_read_and_write_together) {
+  require_initialize();
+  assert_that(open_pair(), is_equal_to(0));
+  fixture()->watcher = stc_watch(fixture()->readable_end, stc_readable | stc_writable,
+                                 remember_readiness, nullptr, nullptr);
+  assert_that(fixture()->watcher, is_non_null);
+  assert_that(send_byte(), is_equal_to(0));
+  stc_run();
+  const char *names[] = {"both"};
+  expect(names, 1);
+  close_pair();
+}
+
+static void remember_cleanup(void *argument) {
+  (void)argument;
+  remember("cleanup");
+}
+
+static void unwatch_from_event(unsigned readiness, void *argument) {
+  (void)readiness;
+  (void)argument;
+  remember("watch");
+  stc_unwatch(fixture()->watcher);
+}
+
+Ensure(unwatch_runs_cleanup) {
+  require_initialize();
+  assert_that(open_pair(), is_equal_to(0));
+  fixture()->watcher =
+      stc_watch(fixture()->readable_end, stc_readable, note_watch, remember_cleanup, nullptr);
+  assert_that(fixture()->watcher, is_non_null);
+  stc_unwatch(fixture()->watcher);
+  stc_run();
+  const char *names[] = {"cleanup"};
+  expect(names, 1);
+  close_pair();
+}
+
+Ensure(cleanup_runs_after_the_event) {
+  require_initialize();
+  assert_that(open_pair(), is_equal_to(0));
+  fixture()->watcher = stc_watch(fixture()->readable_end, stc_readable, unwatch_from_event,
+                                 remember_cleanup, nullptr);
+  assert_that(fixture()->watcher, is_non_null);
+  assert_that(send_byte(), is_equal_to(0));
+  stc_run();
+  const char *names[] = {"watch", "cleanup"};
+  expect(names, 2);
+  close_pair();
+}
+
 int main() {
   auto suite = create_test_suite();
   add_test(suite, initialize_returns_success);
@@ -268,6 +626,17 @@ int main() {
   add_test(suite, sleep_lets_another_coroutine_run);
   add_test(suite, sleeps_wake_in_deadline_order);
   add_test(suite, kill_of_a_sleeper_does_not_resume);
+  add_test(suite, watcher_runs_when_the_descriptor_is_readable);
+  add_test(suite, watcher_waits_until_the_descriptor_is_readable);
+  add_test(suite, unwatch_before_readiness_does_not_run);
+  add_test(suite, a_second_watch_of_a_descriptor_fails);
+  add_test(suite, a_readable_watcher_does_not_skip_a_coroutine);
+  add_test(suite, an_edge_watcher_runs_once_while_data_remains);
+  add_test(suite, a_oneshot_watcher_runs_once);
+  add_test(suite, modify_changes_the_watcher_to_writable);
+  add_test(suite, a_watcher_reports_read_and_write_together);
+  add_test(suite, unwatch_runs_cleanup);
+  add_test(suite, cleanup_runs_after_the_event);
   auto reporter = create_text_reporter();
   int result = run_test_suite(suite, reporter);
   destroy_test_suite(suite);

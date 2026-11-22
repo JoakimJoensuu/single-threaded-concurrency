@@ -1,6 +1,9 @@
 #include "platform.h"
 
+#include "stc.h"
+
 #include <errno.h>
+#include <limits.h>
 #include <pthread.h>
 #include <sys/event.h>
 #include <sys/mman.h>
@@ -11,24 +14,64 @@
 #define MAP_ANONYMOUS MAP_ANON
 #endif
 
-static bool wait_for_timer(struct platform_state *platform, const struct timespec *timeout) {
+static int descriptor_of(intptr_t descriptor) {
+  if (descriptor < 0 || INT_MAX < descriptor) {
+    return -1;
+  }
+  return (int)descriptor;
+}
+
+static int collect_ready(struct platform_state *platform, struct watch_event *ready, int capacity,
+                         const struct timespec *timeout) {
+  if (capacity <= 0 || ready_batch_capacity < capacity) {
+    unreachable();
+  }
+  struct kevent events[ready_batch_capacity];
   for (;;) {
-    struct kevent event;
-    int ready = kevent(platform->wait_fd, nullptr, 0, &event, 1, timeout);
-    if (ready < 0) {
+    int count = kevent(platform->wait_fd, nullptr, 0, events, capacity, timeout);
+    if (count < 0) {
       if (errno == EINTR) {
         continue;
       }
       unreachable();
     }
-    if (ready == 0) {
-      return false;
+    for (int index = 0; index < count; index++) {
+      struct wait_source *source = events[index].udata;
+      if (source == nullptr) {
+        unreachable();
+      }
+      ready[index].source = source;
+      ready[index].occurred = 0;
+      if (source->timer) {
+        continue;
+      }
+      unsigned occurred = 0;
+      if ((events[index].flags & EV_ERROR) != 0) {
+        occurred |= stc_error;
+      }
+      if (events[index].filter == EVFILT_READ) {
+        if (events[index].data > 0) {
+          occurred |= stc_readable | stc_read_normal;
+        }
+        if ((events[index].flags & EV_EOF) != 0) {
+          occurred |= stc_hangup | stc_read_hangup;
+        }
+#ifdef EV_OOBAND
+        if ((events[index].fflags & EV_OOBAND) != 0) {
+          occurred |= stc_priority | stc_read_band;
+        }
+#endif
+      } else if (events[index].filter == EVFILT_WRITE) {
+        occurred |= stc_writable | stc_write_normal;
+        if ((events[index].flags & EV_EOF) != 0) {
+          occurred |= stc_hangup;
+        }
+      } else {
+        unreachable();
+      }
+      ready[index].occurred = occurred;
     }
-    struct wait_source *source = event.udata;
-    if (source == nullptr || !source->timer) {
-      unreachable();
-    }
-    return true;
+    return count;
   }
 }
 
@@ -148,11 +191,85 @@ void clear_timer(struct platform_state *platform) {
   platform->timer_armed = false;
 }
 
-bool wait_until_timer(struct platform_state *platform) {
-  return wait_for_timer(platform, nullptr);
+int wait_ready(struct platform_state *platform, struct watch_event *ready, int capacity) {
+  return collect_ready(platform, ready, capacity, nullptr);
 }
 
-bool poll_timer(struct platform_state *platform) {
+int poll_ready(struct platform_state *platform, struct watch_event *ready, int capacity) {
   struct timespec immediate = {0};
-  return wait_for_timer(platform, &immediate);
+  return collect_ready(platform, ready, capacity, &immediate);
+}
+
+static int update_filter(struct platform_state *platform, uintptr_t ident, int filter, bool enabled,
+                         struct wait_source *source) {
+  struct kevent change;
+  EV_SET(&change, ident, filter, enabled ? EV_ADD | EV_ENABLE : EV_DELETE, 0, 0,
+         enabled ? source : nullptr);
+  if (kevent(platform->wait_fd, &change, 1, nullptr, 0, nullptr) == -1) {
+    if (!enabled && errno == ENOENT) {
+      return 0;
+    }
+    return -1;
+  }
+  return 0;
+}
+
+static unsigned unsupported_readiness() {
+  return stc_message | stc_write_band | stc_exclusive | stc_wakeup;
+}
+
+static bool needs_read(unsigned readiness) {
+  return (readiness & (stc_readable | stc_priority | stc_read_normal | stc_read_band | stc_error |
+                       stc_hangup | stc_read_hangup)) != 0;
+}
+
+static bool needs_write(unsigned readiness) {
+  return (readiness & (stc_writable | stc_write_normal)) != 0;
+}
+
+static int set_filters(struct platform_state *platform, uintptr_t ident, struct wait_source *source,
+                       unsigned readiness) {
+  if (update_filter(platform, ident, EVFILT_READ, needs_read(readiness), source) != 0 ||
+      update_filter(platform, ident, EVFILT_WRITE, needs_write(readiness), source) != 0) {
+    return -1;
+  }
+  return 0;
+}
+
+int add_watch(struct platform_state *platform, const struct watch_request *request) {
+  if (request == nullptr || request->source == nullptr) {
+    return -1;
+  }
+  int watched = descriptor_of(request->descriptor);
+  if (watched < 0 || (request->readiness & unsupported_readiness()) != 0) {
+    return -1;
+  }
+  return set_filters(platform, (uintptr_t)watched, request->source, request->readiness);
+}
+
+void modify_watch(struct platform_state *platform, const struct watch_request *request) {
+  if (request == nullptr || request->source == nullptr) {
+    unreachable();
+  }
+  int watched = descriptor_of(request->descriptor);
+  if (watched < 0 || (request->readiness & unsupported_readiness()) != 0 ||
+      set_filters(platform, (uintptr_t)watched, request->source, request->readiness) != 0) {
+    unreachable();
+  }
+}
+
+void silence_watch(struct platform_state *platform, intptr_t descriptor) {
+  remove_watch(platform, descriptor);
+}
+
+void remove_watch(struct platform_state *platform, intptr_t descriptor) {
+  int watched = descriptor_of(descriptor);
+  if (watched < 0) {
+    unreachable();
+  }
+  uintptr_t ident = (uintptr_t)watched;
+  if (update_filter(platform, ident, EVFILT_READ, false, nullptr) != 0 ||
+      update_filter(platform, ident, EVFILT_WRITE, false, nullptr) != 0) {
+    unreachable();
+  }
 }

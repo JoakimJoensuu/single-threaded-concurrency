@@ -1,9 +1,12 @@
 #include "platform.h"
 
+#include "stc.h"
+
 #include <asm-generic/errno-base.h>
 #include <bits/time.h>
 #include <bits/types/struct_itimerspec.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,24 +27,38 @@ static void *address_from(uintptr_t value) {
   return address;
 }
 
-static bool wait_for_timer(struct platform_state *platform, int timeout) {
+static unsigned occurred_from_epoll(uint32_t flags);
+
+static int descriptor_of(intptr_t descriptor) {
+  if (descriptor < 0 || INT_MAX < descriptor) {
+    return -1;
+  }
+  return (int)descriptor;
+}
+
+static int collect_ready(struct platform_state *platform, struct watch_event *ready, int capacity,
+                         int timeout) {
+  if (capacity <= 0 || ready_batch_capacity < capacity) {
+    unreachable();
+  }
+  struct epoll_event events[ready_batch_capacity];
   for (;;) {
-    struct epoll_event event;
-    int ready = epoll_wait(platform->wait_fd, &event, 1, timeout);
-    if (ready < 0) {
+    int count = epoll_wait(platform->wait_fd, events, capacity, timeout);
+    if (count < 0) {
       if (errno == EINTR) {
         continue;
       }
       unreachable();
     }
-    if (ready == 0) {
-      return false;
+    for (int index = 0; index < count; index++) {
+      struct wait_source *source = events[index].data.ptr;
+      if (source == nullptr) {
+        unreachable();
+      }
+      ready[index].source = source;
+      ready[index].occurred = source->timer ? 0 : occurred_from_epoll(events[index].events);
     }
-    struct wait_source *source = event.data.ptr;
-    if (source == nullptr || !source->timer) {
-      unreachable();
-    }
-    return true;
+    return count;
   }
 }
 
@@ -197,10 +214,146 @@ void clear_timer(struct platform_state *platform) {
   }
 }
 
-bool wait_until_timer(struct platform_state *platform) {
-  return wait_for_timer(platform, -1);
+int wait_ready(struct platform_state *platform, struct watch_event *ready, int capacity) {
+  return collect_ready(platform, ready, capacity, -1);
 }
 
-bool poll_timer(struct platform_state *platform) {
-  return wait_for_timer(platform, 0);
+int poll_ready(struct platform_state *platform, struct watch_event *ready, int capacity) {
+  return collect_ready(platform, ready, capacity, 0);
+}
+
+static unsigned occurred_from_epoll(uint32_t flags) {
+  unsigned occurred = 0;
+  if ((flags & EPOLLIN) != 0) {
+    occurred |= stc_readable;
+  }
+  if ((flags & EPOLLPRI) != 0) {
+    occurred |= stc_priority;
+  }
+  if ((flags & EPOLLOUT) != 0) {
+    occurred |= stc_writable;
+  }
+  if ((flags & EPOLLERR) != 0) {
+    occurred |= stc_error;
+  }
+  if ((flags & EPOLLHUP) != 0) {
+    occurred |= stc_hangup;
+  }
+  if ((flags & EPOLLRDNORM) != 0) {
+    occurred |= stc_read_normal;
+  }
+  if ((flags & EPOLLRDBAND) != 0) {
+    occurred |= stc_read_band;
+  }
+  if ((flags & EPOLLWRNORM) != 0) {
+    occurred |= stc_write_normal;
+  }
+  if ((flags & EPOLLWRBAND) != 0) {
+    occurred |= stc_write_band;
+  }
+  if ((flags & EPOLLMSG) != 0) {
+    occurred |= stc_message;
+  }
+  if ((flags & EPOLLRDHUP) != 0) {
+    occurred |= stc_read_hangup;
+  }
+  return occurred;
+}
+
+static uint32_t epoll_events(unsigned readiness) {
+  uint32_t events = 0;
+  if ((readiness & stc_readable) != 0) {
+    events |= EPOLLIN;
+  }
+  if ((readiness & stc_priority) != 0) {
+    events |= EPOLLPRI;
+  }
+  if ((readiness & stc_writable) != 0) {
+    events |= EPOLLOUT;
+  }
+  if ((readiness & stc_read_normal) != 0) {
+    events |= EPOLLRDNORM;
+  }
+  if ((readiness & stc_read_band) != 0) {
+    events |= EPOLLRDBAND;
+  }
+  if ((readiness & stc_write_normal) != 0) {
+    events |= EPOLLWRNORM;
+  }
+  if ((readiness & stc_write_band) != 0) {
+    events |= EPOLLWRBAND;
+  }
+  if ((readiness & stc_message) != 0) {
+    events |= EPOLLMSG;
+  }
+  if ((readiness & stc_read_hangup) != 0) {
+    events |= EPOLLRDHUP;
+  }
+  if ((readiness & stc_exclusive) != 0) {
+    events |= EPOLLEXCLUSIVE;
+  }
+  if ((readiness & stc_wakeup) != 0) {
+    events |= EPOLLWAKEUP;
+  }
+  if (events == 0) {
+    events = EPOLLIN;
+  }
+  return events;
+}
+
+static int control_watch(struct platform_state *platform, int operation,
+                         const struct watch_request *request, int watched) {
+  struct epoll_event event = {0};
+  event.events = epoll_events(request->readiness);
+  event.data.ptr = request->source;
+  return epoll_ctl(platform->wait_fd, operation, watched, &event) == 0 ? 0 : -1;
+}
+
+int add_watch(struct platform_state *platform, const struct watch_request *request) {
+  if (request == nullptr || request->source == nullptr) {
+    return -1;
+  }
+  int watched = descriptor_of(request->descriptor);
+  if (watched < 0) {
+    return -1;
+  }
+  return control_watch(platform, EPOLL_CTL_ADD, request, watched);
+}
+
+void modify_watch(struct platform_state *platform, const struct watch_request *request) {
+  if (request == nullptr || request->source == nullptr) {
+    unreachable();
+  }
+  int watched = descriptor_of(request->descriptor);
+  if (watched < 0) {
+    unreachable();
+  }
+  if (control_watch(platform, EPOLL_CTL_MOD, request, watched) == 0) {
+    return;
+  }
+  if (errno != ENOENT && errno != EINVAL) {
+    unreachable();
+  }
+  struct epoll_event event = {0};
+  if (epoll_ctl(platform->wait_fd, EPOLL_CTL_DEL, watched, &event) != 0 && errno != ENOENT) {
+    unreachable();
+  }
+  if (control_watch(platform, EPOLL_CTL_ADD, request, watched) != 0) {
+    unreachable();
+  }
+}
+
+void silence_watch(struct platform_state *platform, intptr_t descriptor) {
+  int watched = descriptor_of(descriptor);
+  if (watched < 0) {
+    unreachable();
+  }
+  struct epoll_event event = {0};
+  if (epoll_ctl(platform->wait_fd, EPOLL_CTL_DEL, watched, &event) != 0 && errno != ENOENT) {
+    unreachable();
+  }
+}
+
+void remove_watch(struct platform_state *platform, intptr_t descriptor) {
+  silence_watch(platform, descriptor);
 }
