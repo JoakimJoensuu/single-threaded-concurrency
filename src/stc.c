@@ -2,7 +2,12 @@
 
 #include "platform.h"
 
+#include <errno.h>
 #include <limits.h>
+
+#ifndef ECANCELED
+#define ECANCELED 125
+#endif
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -55,11 +60,13 @@ struct stc_coroutine {
   struct deferral *deferrals;
   void *fake_stack;
   struct io_park *park;
+  struct stc_coroutine *park_next;
   uint64_t deadline;
   uint32_t sleep_index;
   bool entered;
   bool finished;
   bool parked;
+  bool canceled;
 };
 
 struct stc_watcher {
@@ -89,13 +96,16 @@ struct scheduler {
   size_t stack_size;
   void *fake_stack;
   struct stc_coroutine *resumer;
+  struct stc_coroutine *park_head;
   struct stc_coroutine **sleep_heap;
   struct platform_state platform;
   size_t stack_limit;
   uint32_t sleep_count;
   uint32_t sleep_capacity;
   uint32_t watcher_count;
+  bool running;
   bool running_defers;
+  bool stopping;
   bool initialized;
 };
 
@@ -448,12 +458,88 @@ struct stc_coroutine *stc_submit(void (*function)(void *), void *argument) {
   coroutine->deferrals = nullptr;
   coroutine->fake_stack = nullptr;
   coroutine->park = nullptr;
+  coroutine->park_next = nullptr;
   coroutine->sleep_index = 0;
   coroutine->entered = false;
   coroutine->finished = false;
   coroutine->parked = false;
+  coroutine->canceled = false;
   enqueue_ready(&coroutine->ready);
   return coroutine;
+}
+
+static void link_parked(struct stc_coroutine *coroutine) {
+  coroutine->parked = true;
+  coroutine->park_next = scheduler()->park_head;
+  scheduler()->park_head = coroutine;
+}
+
+static void unlink_parked(struct stc_coroutine *coroutine) {
+  if (!coroutine->parked) {
+    return;
+  }
+  struct stc_coroutine **link = &scheduler()->park_head;
+  while (*link != nullptr) {
+    if (*link == coroutine) {
+      *link = coroutine->park_next;
+      coroutine->park_next = nullptr;
+      break;
+    }
+    link = &(*link)->park_next;
+  }
+  coroutine->parked = false;
+}
+
+static int wait_canceled(struct stc_coroutine *coroutine) {
+  if (!coroutine->canceled && !scheduler()->stopping) {
+    return 0;
+  }
+  coroutine->canceled = false;
+  errno = ECANCELED;
+  return -1;
+}
+
+void stc_stop() {
+  if (!scheduler()->running || scheduler()->running_defers) {
+    unreachable();
+  }
+  scheduler()->stopping = true;
+  while (scheduler()->sleep_count > 0) {
+    struct stc_coroutine *coroutine = sleep_pop();
+    coroutine->canceled = true;
+    enqueue_ready(&coroutine->ready);
+  }
+  disarm_timer(&scheduler()->platform);
+  while (scheduler()->park_head != nullptr) {
+    struct stc_coroutine *coroutine = scheduler()->park_head;
+    struct io_park *park = coroutine->park;
+    unlink_parked(coroutine);
+    if (park != nullptr) {
+      for (size_t index = 0; index < park->count; index++) {
+        struct stc_watcher *watcher = park->slots[index].watcher;
+        park->slots[index].watcher = nullptr;
+        if (watcher != nullptr) {
+          stc_unwatch(watcher);
+        }
+      }
+    }
+    coroutine->canceled = true;
+    enqueue_ready(&coroutine->ready);
+  }
+}
+
+int stc_stopping() {
+  if (!scheduler()->initialized) {
+    unreachable();
+  }
+  return scheduler()->stopping ? 1 : 0;
+}
+
+struct stc_coroutine *stc_self() {
+  if (!scheduler()->initialized) {
+    unreachable();
+  }
+  return scheduler()->current;
 }
 
 void stc_yield() {
@@ -469,10 +555,13 @@ int stc_sleep(uint64_t nanoseconds) {
   if (self == nullptr || scheduler()->running_defers) {
     unreachable();
   }
+  if (wait_canceled(self) != 0) {
+    return -1;
+  }
   if (nanoseconds == 0) {
     enqueue_ready(&self->ready);
     yield_to_scheduler();
-    return 0;
+    return wait_canceled(self);
   }
   uint64_t now = monotonic_now();
   if (now > UINT64_MAX - nanoseconds) {
@@ -487,7 +576,7 @@ int stc_sleep(uint64_t nanoseconds) {
     return -1;
   }
   yield_to_scheduler();
-  return 0;
+  return wait_canceled(self);
 }
 
 int stc_defer(void (*function)(void *), void *argument) {
@@ -761,7 +850,7 @@ static void resume_io(unsigned readiness, void *argument) {
     return;
   }
   park->resumed = true;
-  park->coroutine->parked = false;
+  unlink_parked(park->coroutine);
   for (size_t index = 0; index < park->count; index++) {
     struct io_slot *other = &park->slots[index];
     struct stc_watcher *watcher = other->watcher;
@@ -783,7 +872,7 @@ static void cancel_park(struct stc_coroutine *coroutine) {
     return;
   }
   coroutine->park = nullptr;
-  coroutine->parked = false;
+  unlink_parked(coroutine);
   for (size_t index = 0; index < park->count; index++) {
     struct stc_watcher *watcher = park->slots[index].watcher;
     park->slots[index].watcher = nullptr;
@@ -820,28 +909,32 @@ static struct io_park *create_park(size_t count) {
     park->slots[index].park = park;
   }
   self->park = park;
-  self->parked = true;
+  link_parked(self);
   return park;
 }
 
 static int park_until(intptr_t descriptor, unsigned readiness) {
+  struct stc_coroutine *self = require_current();
+  if (wait_canceled(self) != 0) {
+    return -1;
+  }
   struct io_park *park = create_park(1);
   if (park == nullptr) {
     return -1;
   }
-  struct stc_coroutine *self = park->coroutine;
   park->slots[0].watcher = stc_watch(descriptor, readiness, resume_io, nullptr, &park->slots[0]);
   if (park->slots[0].watcher == nullptr) {
     cancel_park(self);
     return -1;
   }
   yield_to_scheduler();
+  int canceled = wait_canceled(self);
   cancel_park(self);
-  return 0;
+  return canceled;
 }
 
 static intptr_t await_read(intptr_t descriptor, void *buffer, size_t length) {
-  if (enable_nonblocking(descriptor) != 0) {
+  if (wait_canceled(require_current()) != 0 || enable_nonblocking(descriptor) != 0) {
     return -1;
   }
   for (;;) {
@@ -856,7 +949,7 @@ static intptr_t await_read(intptr_t descriptor, void *buffer, size_t length) {
 }
 
 static intptr_t await_write(intptr_t descriptor, const void *buffer, size_t length) {
-  if (enable_nonblocking(descriptor) != 0) {
+  if (wait_canceled(require_current()) != 0 || enable_nonblocking(descriptor) != 0) {
     return -1;
   }
   for (;;) {
@@ -887,8 +980,7 @@ intptr_t stc_yield_write(intptr_t descriptor, const void *buffer, size_t length)
 }
 
 intptr_t stc_yield_accept(intptr_t descriptor) {
-  require_current();
-  if (enable_nonblocking(descriptor) != 0) {
+  if (wait_canceled(require_current()) != 0 || enable_nonblocking(descriptor) != 0) {
     return -1;
   }
   for (;;) {
@@ -907,7 +999,7 @@ int stc_yield_connect(intptr_t descriptor, const void *address, size_t length) {
   if (address == nullptr || length == 0) {
     unreachable();
   }
-  if (enable_nonblocking(descriptor) != 0) {
+  if (wait_canceled(scheduler()->current) != 0 || enable_nonblocking(descriptor) != 0) {
     return -1;
   }
   int started = transfer_connect(descriptor, address, length);
@@ -922,6 +1014,9 @@ int stc_yield_connect(intptr_t descriptor, const void *address, size_t length) {
 
 int stc_yield_poll(struct stc_poll *polls, size_t count) {
   struct stc_coroutine *self = require_current();
+  if (wait_canceled(self) != 0) {
+    return -1;
+  }
   if (count == 0) {
     return 0;
   }
@@ -945,6 +1040,10 @@ int stc_yield_poll(struct stc_poll *polls, size_t count) {
     }
   }
   yield_to_scheduler();
+  if (wait_canceled(self) != 0) {
+    cancel_park(self);
+    return -1;
+  }
   int ready = 0;
   for (size_t index = 0; index < count; index++) {
     polls[index].occurred = park->slots[index].occurred;
@@ -960,6 +1059,8 @@ void stc_run() {
   if (!scheduler()->initialized || scheduler()->current != nullptr) {
     unreachable();
   }
+  scheduler()->running = true;
+  scheduler()->stopping = false;
   for (;;) {
     if (scheduler()->sleep_count > 0 || scheduler()->watcher_count > 0) {
       if (scheduler()->ready_head == nullptr) {
@@ -971,7 +1072,7 @@ void stc_run() {
     struct ready *next = dequeue_ready();
     if (next == nullptr) {
       if (scheduler()->sleep_count == 0 && scheduler()->watcher_count == 0) {
-        return;
+        break;
       }
       continue;
     }
@@ -989,4 +1090,6 @@ void stc_run() {
     watcher->queued = false;
     watcher->function(readiness, watcher->argument);
   }
+  scheduler()->running = false;
+  scheduler()->stopping = false;
 }

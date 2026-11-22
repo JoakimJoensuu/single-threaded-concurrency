@@ -32,6 +32,20 @@ int stc_initialize();
 void stc_run();
 
 /**
+ * Fail parked waits for the rest of this run.
+ * A parked sleep or descriptor wait returns -1 and sets errno to ECANCELED.
+ * A wait started after this does the same without blocking.
+ * stc_yield still yields. Watchers keep running.
+ */
+void stc_stop();
+
+/** @return 1 after stc_stop until stc_run returns, otherwise 0. */
+int stc_stopping();
+
+/** @return The running coroutine, or nullptr on the scheduler stack. */
+struct stc_coroutine *stc_self();
+
+/**
  * Queue a coroutine. It starts when stc_run reaches it.
  * The stack is the size a new thread would get.
  * @return The coroutine, or nullptr if its stack cannot be created.
@@ -50,7 +64,7 @@ struct stc_poll {
 /**
  * Park the running coroutine for a duration in nanoseconds.
  * Zero resumes on the next turn.
- * @return 0, or -1 if the sleep cannot be stored.
+ * @return 0, or -1 if the sleep cannot be stored or the run is stopping.
  */
 int stc_sleep(uint64_t nanoseconds);
 
