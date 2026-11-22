@@ -31,6 +31,7 @@ enum {
   trace_capacity              = 6,
   nanoseconds_per_millisecond = 1000000,
   pause_milliseconds          = 20,
+  deadline_milliseconds       = 200,
 };
 
 struct trace {
@@ -865,6 +866,14 @@ static int was_canceled(int result) {
 #endif
 }
 
+static int was_timed_out(int result) {
+#ifdef ETIMEDOUT
+  return result == -1 && errno == ETIMEDOUT ? 1 : 0;
+#else
+  return result == -1 ? 1 : 0;
+#endif
+}
+
 static void sleep_until_stopped(void *argument) {
   (void)argument;
   remember(was_canceled(stc_sleep(pause_milliseconds * 1ULL * nanoseconds_per_millisecond)) != 0
@@ -1058,6 +1067,177 @@ Ensure(a_timer_still_runs_after_stop) {
   expect(names, 2);
 }
 
+static uint64_t milliseconds(int count) {
+  return (uint64_t)count * (uint64_t)nanoseconds_per_millisecond;
+}
+
+static void remember_read_for(void *argument) {
+  (void)argument;
+  char byte = 0;
+  intptr_t count = stc_yield_read_for(fixture()->readable_end, &byte, 1, milliseconds(0));
+  remember(count == 1 && byte == 'x' ? "read" : "failed");
+}
+
+Ensure(yield_read_for_returns_a_waiting_byte) {
+  require_initialize();
+  assert_that(open_pair(), is_equal_to(0));
+  assert_that(send_byte(), is_equal_to(0));
+  assert_that(stc_submit(remember_read_for, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"read"};
+  expect(names, 1);
+  close_pair();
+}
+
+static void read_until_timed_out(void *argument) {
+  (void)argument;
+  char byte = 0;
+  intptr_t count =
+      stc_yield_read_for(fixture()->readable_end, &byte, 1, milliseconds(pause_milliseconds));
+  remember(was_timed_out((int)count) != 0 ? "timed" : "read");
+}
+
+Ensure(yield_read_for_times_out) {
+  require_initialize();
+  assert_that(open_pair(), is_equal_to(0));
+  assert_that(stc_submit(read_until_timed_out, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"timed"};
+  expect(names, 1);
+  close_pair();
+}
+
+static void read_within_the_deadline(void *argument) {
+  (void)argument;
+  char byte = 0;
+  intptr_t count =
+      stc_yield_read_for(fixture()->readable_end, &byte, 1, milliseconds(deadline_milliseconds));
+  remember(count == 1 && byte == 'x' ? "read" : "failed");
+}
+
+Ensure(yield_read_for_waits_until_the_byte_arrives) {
+  require_initialize();
+  assert_that(open_pair(), is_equal_to(0));
+  assert_that(stc_submit(read_within_the_deadline, nullptr), is_non_null);
+  assert_that(stc_submit(write_after_pause, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"wrote", "read"};
+  expect(names, 2);
+  close_pair();
+}
+
+static void read_until_stopped_for(void *argument) {
+  (void)argument;
+  char byte = 0;
+  intptr_t count =
+      stc_yield_read_for(fixture()->readable_end, &byte, 1, milliseconds(deadline_milliseconds));
+  remember(was_canceled((int)count) != 0 ? "canceled" : "other");
+}
+
+Ensure(stop_cancels_a_timed_read) {
+  require_initialize();
+  assert_that(open_pair(), is_equal_to(0));
+  assert_that(stc_submit(read_until_stopped_for, nullptr), is_non_null);
+  assert_that(stc_submit(stop_the_run, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"running", "stopping", "canceled"};
+  expect(names, 3);
+  close_pair();
+}
+
+static void poll_until_timed_out(void *argument) {
+  (void)argument;
+  struct stc_poll polls[1] = {
+      {.descriptor = fixture()->readable_end, .readiness = stc_readable},
+  };
+  int ready = stc_yield_poll_for(polls, 1, milliseconds(pause_milliseconds));
+  remember(was_timed_out(ready) != 0 ? "timed" : "ready");
+}
+
+Ensure(yield_poll_for_times_out) {
+  require_initialize();
+  assert_that(open_pair(), is_equal_to(0));
+  assert_that(stc_submit(poll_until_timed_out, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"timed"};
+  expect(names, 1);
+  close_pair();
+}
+
+static void accept_until_timed_out(void *argument) {
+  struct link *link = argument;
+  link->accepted = stc_yield_accept_for(link->listener, milliseconds(pause_milliseconds));
+  remember(was_timed_out((int)link->accepted) != 0 ? "timed" : "accepted");
+}
+
+Ensure(yield_accept_for_times_out) {
+  require_initialize();
+  struct link link = {0};
+  assert_that(open_listener(&link), is_equal_to(0));
+  assert_that(stc_submit(accept_until_timed_out, &link), is_non_null);
+  stc_run();
+  const char *names[] = {"timed"};
+  expect(names, 1);
+  close_link(&link);
+}
+
+static void write_without_waiting(void *argument) {
+  (void)argument;
+  char byte = 'x';
+  intptr_t count = stc_yield_write_for(fixture()->writable_end, &byte, 1, milliseconds(0));
+  remember(count == 1 ? "wrote" : "failed");
+}
+
+Ensure(yield_write_for_returns_when_the_socket_is_writable) {
+  require_initialize();
+  assert_that(open_pair(), is_equal_to(0));
+  assert_that(stc_submit(write_without_waiting, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"wrote"};
+  expect(names, 1);
+  close_pair();
+}
+
+static void poll_without_waiting(void *argument) {
+  (void)argument;
+  struct stc_poll polls[1] = {
+      {.descriptor = fixture()->readable_end, .readiness = stc_readable},
+  };
+  int ready = stc_yield_poll_for(polls, 1, milliseconds(0));
+  remember(ready == 1 && (polls[0].occurred & stc_readable) != 0 ? "ready" : "failed");
+}
+
+Ensure(yield_poll_for_returns_a_waiting_descriptor) {
+  require_initialize();
+  assert_that(open_pair(), is_equal_to(0));
+  assert_that(send_byte(), is_equal_to(0));
+  assert_that(stc_submit(poll_without_waiting, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"ready"};
+  expect(names, 1);
+  close_pair();
+}
+
+static void read_while_a_timer_fires(void *argument) {
+  (void)argument;
+  char byte = 0;
+  assert_that(stc_after(milliseconds(pause_milliseconds), remember_fired, nullptr, nullptr),
+              is_non_null);
+  intptr_t count =
+      stc_yield_read_for(fixture()->readable_end, &byte, 1, milliseconds(deadline_milliseconds));
+  remember(was_timed_out((int)count) != 0 ? "timed" : "read");
+}
+
+Ensure(a_timer_runs_during_a_timed_read) {
+  require_initialize();
+  assert_that(open_pair(), is_equal_to(0));
+  assert_that(stc_submit(read_while_a_timer_fires, nullptr), is_non_null);
+  stc_run();
+  const char *names[] = {"fired", "timed"};
+  expect(names, 2);
+  close_pair();
+}
+
 #ifdef _WIN32
 /* cgreen's test process does not inherit SystemRoot, which Winsock requires. */
 static void ensure_system_root(void) {
@@ -1118,6 +1298,15 @@ int main() {
   add_test(suite, untimer_runs_cleanup_without_firing);
   add_test(suite, every_runs_until_untimer);
   add_test(suite, a_timer_still_runs_after_stop);
+  add_test(suite, yield_read_for_returns_a_waiting_byte);
+  add_test(suite, yield_read_for_times_out);
+  add_test(suite, yield_read_for_waits_until_the_byte_arrives);
+  add_test(suite, stop_cancels_a_timed_read);
+  add_test(suite, yield_poll_for_times_out);
+  add_test(suite, yield_accept_for_times_out);
+  add_test(suite, yield_write_for_returns_when_the_socket_is_writable);
+  add_test(suite, yield_poll_for_returns_a_waiting_descriptor);
+  add_test(suite, a_timer_runs_during_a_timed_read);
   auto reporter = create_text_reporter();
   int result = run_test_suite(suite, reporter);
   destroy_test_suite(suite);

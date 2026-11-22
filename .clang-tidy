@@ -35,3 +35,5 @@ CustomChecks:
 CheckOptions:
   readability-identifier-length.IgnoredVariableNames: '^i$'
   readability-implicit-bool-conversion.AllowLogicalOperatorConversion: true
+  # A duration named nanoseconds may sit beside a count or a descriptor.
+  bugprone-easily-swappable-parameters.IgnoredParameterNames: '"";iterator;Iterator;begin;Begin;end;End;first;First;last;Last;lhs;LHS;rhs;RHS;nanoseconds'
