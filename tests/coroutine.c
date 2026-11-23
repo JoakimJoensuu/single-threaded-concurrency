@@ -32,6 +32,7 @@ enum {
   nanoseconds_per_millisecond = 1000000,
   pause_milliseconds          = 20,
   deadline_milliseconds       = 200,
+  held_milliseconds           = 10000,
 };
 
 struct trace {
@@ -239,7 +240,7 @@ static void sleep_until_killed(void *argument) {
   (void)argument;
   assert_that(stc_defer(remember_argument, "defer"), is_equal_to(0));
   remember("before");
-  assert_that(stc_sleep(10000ULL * nanoseconds_per_millisecond), is_equal_to(0));
+  stc_sleep(held_milliseconds * 1ULL * nanoseconds_per_millisecond);
   remember("after");
 }
 
@@ -858,6 +859,59 @@ Ensure(kill_of_a_parked_reader_does_not_resume) {
   close_pair();
 }
 
+struct callback_kill {
+  struct stc_coroutine *coroutine;
+  struct stc_watcher *watcher;
+};
+
+static void watcher_kills_sleeper(unsigned readiness, void *argument) {
+  struct callback_kill *target = argument;
+  (void)readiness;
+  struct stc_coroutine *pending = stc_submit(record_ran, nullptr);
+  assert_that(pending, is_non_null);
+  stc_kill(pending);
+  stc_kill(target->coroutine);
+  struct stc_watcher *watcher = target->watcher;
+  target->watcher = nullptr;
+  stc_unwatch(watcher);
+  remember("killed");
+}
+
+Ensure(watcher_kills_a_sleeping_coroutine) {
+  require_initialize();
+  assert_that(open_pair(), is_equal_to(0));
+  assert_that(send_byte(), is_equal_to(0));
+  struct callback_kill target = {nullptr, nullptr};
+  target.coroutine = stc_submit(sleep_until_killed, nullptr);
+  assert_that(target.coroutine, is_non_null);
+  target.watcher =
+      stc_watch(fixture()->readable_end, stc_readable, watcher_kills_sleeper, nullptr, &target);
+  assert_that(target.watcher, is_non_null);
+  stc_run();
+  const char *names[] = {"before", "killed", "defer"};
+  expect(names, (int)(sizeof(names) / sizeof(names[0])));
+  close_pair();
+}
+
+static void timer_kills_the_reader(void *argument) {
+  struct parked_read *target = argument;
+  stc_kill(target->coroutine);
+  remember("killed");
+}
+
+Ensure(timer_kills_a_parked_reader) {
+  require_initialize();
+  assert_that(open_pair(), is_equal_to(0));
+  struct parked_read target = {nullptr};
+  target.coroutine = stc_submit(read_until_killed, nullptr);
+  assert_that(target.coroutine, is_non_null);
+  assert_that(stc_after(0, timer_kills_the_reader, nullptr, &target), is_non_null);
+  stc_run();
+  const char *names[] = {"before", "killed", "defer"};
+  expect(names, (int)(sizeof(names) / sizeof(names[0])));
+  close_pair();
+}
+
 static int was_canceled(int result) {
 #ifdef ECANCELED
   return result == -1 && errno == ECANCELED ? 1 : 0;
@@ -1328,6 +1382,31 @@ Ensure(kill_wakes_a_joiner) {
   assert_that(stc_submit(kill_joined, &target), is_non_null);
   stc_run();
   const char *names[] = {"before", "waiting", "defer", "killed", "joined"};
+  expect(names, (int)(sizeof(names) / sizeof(names[0])));
+}
+
+static void join_the_target(void *argument) {
+  struct target *target = argument;
+  remember("waiting");
+  stc_join(target->coroutine);
+  remember("joined");
+}
+
+static void timer_kills_the_target(void *argument) {
+  struct target *target = argument;
+  stc_kill(target->coroutine);
+  remember("killed");
+}
+
+Ensure(timer_kills_a_sleeping_coroutine) {
+  require_initialize();
+  struct target target = {nullptr};
+  target.coroutine = stc_submit(sleep_until_killed, nullptr);
+  assert_that(target.coroutine, is_non_null);
+  assert_that(stc_submit(join_the_target, &target), is_non_null);
+  assert_that(stc_after(0, timer_kills_the_target, nullptr, &target), is_non_null);
+  stc_run();
+  const char *names[] = {"before", "waiting", "killed", "defer", "joined"};
   expect(names, (int)(sizeof(names) / sizeof(names[0])));
 }
 
@@ -1841,6 +1920,8 @@ int main() {
   add_test(suite, yield_accept_connect_and_transfer_a_byte);
   add_test(suite, yield_poll_reports_the_readable_descriptor);
   add_test(suite, kill_of_a_parked_reader_does_not_resume);
+  add_test(suite, watcher_kills_a_sleeping_coroutine);
+  add_test(suite, timer_kills_a_parked_reader);
   add_test(suite, stop_cancels_a_parked_sleep);
   add_test(suite, stop_rejects_a_new_sleep);
   add_test(suite, yield_still_switches_after_stop);
@@ -1864,6 +1945,7 @@ int main() {
   add_test(suite, join_waits_for_a_queued_coroutine);
   add_test(suite, join_wakes_every_waiter);
   add_test(suite, kill_wakes_a_joiner);
+  add_test(suite, timer_kills_a_sleeping_coroutine);
   add_test(suite, kill_before_start_wakes_a_joiner);
   add_test(suite, stop_leaves_a_join_until_the_coroutine_finishes);
   add_test(suite, pushes_keep_order);

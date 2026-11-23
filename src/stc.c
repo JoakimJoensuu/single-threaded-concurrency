@@ -76,6 +76,7 @@ struct stc_coroutine {
   struct stc_coroutine *joining;
   struct stc_queue *queue_wait;
   struct stc_coroutine *queue_next;
+  struct stc_coroutine *condemned_next;
   void *queue_value;
   bool pushing;
   bool accepted;
@@ -87,6 +88,7 @@ struct stc_coroutine {
   bool canceled;
   bool listed;
   bool timed_out;
+  bool condemned;
 };
 
 struct stc_watcher {
@@ -132,6 +134,7 @@ struct scheduler {
   struct stc_coroutine **sleep_heap;
   struct stc_timer **timer_heap;
   struct stc_queue *queues;
+  struct stc_coroutine *condemned_head;
   struct platform_state platform;
   size_t stack_limit;
   struct stc_timer *firing;
@@ -167,7 +170,7 @@ static void enqueue_ready(struct ready *item) {
 }
 
 static void enqueue_coroutine(struct stc_coroutine *coroutine) {
-  if (coroutine->listed) {
+  if (coroutine->condemned || coroutine->listed) {
     return;
   }
   coroutine->listed = true;
@@ -358,9 +361,15 @@ static void enter_coroutine() {
   struct stc_coroutine *killer = scheduler()->resumer;
   discard_suspended_stack(self);
   run_defers(self);
+  scheduler()->resumer = nullptr;
+  if (killer == nullptr) {
+    note_stack_switch(nullptr, scheduler()->stack, scheduler()->stack_size);
+    scheduler()->current = nullptr;
+    swap_to_scheduler(self);
+    unreachable();
+  }
   note_stack_switch(nullptr, killer->stack, killer->stack_size);
   scheduler()->current = killer;
-  scheduler()->resumer = nullptr;
   swap_between(self, killer);
   unreachable();
 }
@@ -700,6 +709,7 @@ struct stc_coroutine *stc_submit(void (*function)(void *), void *argument) {
   coroutine->joining = nullptr;
   coroutine->queue_wait = nullptr;
   coroutine->queue_next = nullptr;
+  coroutine->condemned_next = nullptr;
   coroutine->queue_value = nullptr;
   coroutine->pushing = false;
   coroutine->accepted = false;
@@ -710,6 +720,7 @@ struct stc_coroutine *stc_submit(void (*function)(void *), void *argument) {
   coroutine->canceled = false;
   coroutine->listed = false;
   coroutine->timed_out = false;
+  coroutine->condemned = false;
   enqueue_coroutine(coroutine);
   return coroutine;
 }
@@ -858,9 +869,20 @@ int stc_defer(void (*function)(void *), void *argument) {
 static void cancel_park(struct stc_coroutine *coroutine);
 static void leave_queue(struct stc_coroutine *coroutine);
 
+static void condemn(struct stc_coroutine *coroutine) {
+  if (coroutine->condemned) {
+    unreachable();
+  }
+  unlink_joiner(coroutine);
+  coroutine->condemned = true;
+  coroutine->condemned_next = scheduler()->condemned_head;
+  scheduler()->condemned_head = coroutine;
+}
+
 void stc_kill(struct stc_coroutine *coroutine) {
   struct stc_coroutine *killer = scheduler()->current;
-  if (!scheduler()->initialized || coroutine == nullptr || coroutine == killer) {
+  if (!scheduler()->initialized || coroutine == nullptr || coroutine == killer ||
+      coroutine->condemned) {
     unreachable();
   }
   if (coroutine->park != nullptr) {
@@ -884,7 +906,8 @@ void stc_kill(struct stc_coroutine *coroutine) {
     return;
   }
   if (killer == nullptr) {
-    unreachable();
+    condemn(coroutine);
+    return;
   }
   unsigned char *top = coroutine->stack;
   prepare_coroutine(coroutine, top + coroutine->stack_size, enter_cleanup);
@@ -2021,7 +2044,33 @@ void stc_discard(struct stc_queue *queue) {
   unreachable();
 }
 
+static void kill_from_scheduler(struct stc_coroutine *coroutine) {
+  unsigned char *top = coroutine->stack;
+  prepare_coroutine(coroutine, top + coroutine->stack_size, enter_cleanup);
+  scheduler()->resumer = nullptr;
+  scheduler()->current = coroutine;
+  note_stack_switch(&scheduler()->fake_stack, coroutine->stack, coroutine->stack_size);
+  swap_from_scheduler(coroutine);
+  resume_stack_tracking(scheduler()->fake_stack);
+  scheduler()->current = nullptr;
+  scheduler()->resumer = nullptr;
+  detach_join(coroutine);
+  destroy_coroutine(coroutine);
+}
+
+static void reap_condemned() {
+  while (scheduler()->condemned_head != nullptr) {
+    struct stc_coroutine *coroutine = scheduler()->condemned_head;
+    scheduler()->condemned_head = coroutine->condemned_next;
+    coroutine->condemned_next = nullptr;
+    kill_from_scheduler(coroutine);
+  }
+}
+
 static bool run_can_return() {
+  if (scheduler()->condemned_head != nullptr) {
+    unreachable();
+  }
   if (scheduler()->sleep_count != 0 || scheduler()->watcher_count != 0 ||
       scheduler()->timer_count != 0) {
     return false;
@@ -2039,6 +2088,7 @@ void stc_run() {
   scheduler()->running = true;
   scheduler()->stopping = false;
   for (;;) {
+    reap_condemned();
     if (scheduler()->sleep_count > 0 || scheduler()->watcher_count > 0 ||
         scheduler()->timer_count > 0) {
       if (scheduler()->ready_head == nullptr) {

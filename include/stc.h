@@ -83,6 +83,7 @@ int stc_defer(void (*function)(void *), void *argument);
 /**
  * Destroy a coroutine. Defers run on its stack.
  * The rest of its function does not run, and the handle is then invalid.
+ * A watcher or timer may call this. Destruction finishes before another coroutine runs.
  */
 void stc_kill(struct stc_coroutine *coroutine);
 
@@ -160,6 +161,7 @@ void stc_discard(struct stc_queue *queue);
  * one time. stc_exclusive and stc_wakeup are Linux only.
  * Error and hangup are reported when they happen. The function receives the
  * conditions that occurred and returns before another coroutine runs.
+ * It may kill a coroutine.
  * One watcher per descriptor. cleanup runs when the watcher is unwatched.
  * On Windows the descriptor is a socket. Unwatch before closing it.
  * @return The watcher, or nullptr if it cannot be stored.
@@ -177,7 +179,8 @@ void stc_unwatch(struct stc_watcher *watcher);
 /**
  * Run function once after a duration in nanoseconds.
  * Zero runs on the next turn. The function returns before another coroutine
- * runs, and it must not wait. cleanup runs when the timer fires or is stopped.
+ * runs, and it must not wait. It may kill a coroutine. cleanup runs when the timer
+ * fires or is stopped.
  * @return The timer, or nullptr if it cannot be stored.
  */
 struct stc_timer *stc_after(uint64_t nanoseconds, void (*function)(void *argument),
@@ -186,6 +189,7 @@ struct stc_timer *stc_after(uint64_t nanoseconds, void (*function)(void *argumen
 /**
  * Run function every duration until stc_untimer. Zero is a programming error.
  * The function returns before another coroutine runs, and it must not wait.
+ * It may kill a coroutine.
  * @return The timer, or nullptr if it cannot be stored.
  */
 struct stc_timer *stc_every(uint64_t nanoseconds, void (*function)(void *argument),
