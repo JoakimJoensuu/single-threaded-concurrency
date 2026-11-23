@@ -19,9 +19,6 @@ if(NOT WIN32)
   target_compile_definitions(deadline PRIVATE _POSIX_C_SOURCE=200809L)
 endif()
 
-add_executable(timer timer.c)
-target_link_libraries(timer PRIVATE stc stc_warnings stc_sanitize)
-
 add_executable(stop stop.c)
 target_link_libraries(stop PRIVATE stc stc_warnings stc_sanitize)
 
@@ -60,6 +57,5 @@ if(STC_TESTS)
   add_test(NAME queue COMMAND queue)
   add_test(NAME pull COMMAND pull)
   add_test(NAME profile COMMAND profile)
-  add_test(NAME timer COMMAND timer)
   add_test(NAME deadline COMMAND deadline)
 endif()

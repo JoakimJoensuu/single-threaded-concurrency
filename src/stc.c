@@ -35,7 +35,6 @@ struct deferral {
 enum ready_kind {
   ready_coroutine,
   ready_watcher,
-  ready_timer,
 };
 
 struct ready {
@@ -108,18 +107,6 @@ struct stc_watcher {
   bool cleaning;
 };
 
-struct stc_timer {
-  struct ready ready;
-  void (*function)(void *);
-  void (*cleanup)(void *);
-  void *argument;
-  uint64_t deadline;
-  uint64_t interval;
-  uint32_t index;
-  bool queued;
-  bool cleaning;
-};
-
 struct scheduler {
   struct ready *ready_head;
   struct ready *ready_tail;
@@ -132,16 +119,12 @@ struct scheduler {
   struct stc_coroutine *resumer;
   struct stc_coroutine *park_head;
   struct stc_coroutine **sleep_heap;
-  struct stc_timer **timer_heap;
   struct stc_queue *queues;
   struct stc_coroutine *condemned_head;
   struct platform_state platform;
   size_t stack_limit;
-  struct stc_timer *firing;
   uint32_t sleep_count;
   uint32_t sleep_capacity;
-  uint32_t timer_count;
-  uint32_t timer_capacity;
   uint32_t watcher_count;
   uint32_t join_count;
   uint32_t queue_count;
@@ -494,112 +477,12 @@ static struct stc_coroutine *sleep_pop() {
   return root;
 }
 
-static void timer_sooner(uint32_t index) {
-  struct stc_timer **heap = scheduler()->timer_heap;
-  while (index > 1) {
-    uint32_t parent = index / 2;
-    if (heap[parent]->deadline <= heap[index]->deadline) {
-      break;
-    }
-    struct stc_timer *swapped = heap[parent];
-    heap[parent] = heap[index];
-    heap[index] = swapped;
-    heap[parent]->index = parent;
-    heap[index]->index = index;
-    index = parent;
-  }
-}
-
-static void timer_later(uint32_t index) {
-  struct stc_timer **heap = scheduler()->timer_heap;
-  uint32_t count = scheduler()->timer_count;
-  for (;;) {
-    uint32_t left = index * 2;
-    uint32_t right = left + 1;
-    uint32_t soonest = index;
-    if (left <= count && heap[left]->deadline < heap[soonest]->deadline) {
-      soonest = left;
-    }
-    if (right <= count && heap[right]->deadline < heap[soonest]->deadline) {
-      soonest = right;
-    }
-    if (soonest == index) {
-      break;
-    }
-    struct stc_timer *swapped = heap[index];
-    heap[index] = heap[soonest];
-    heap[soonest] = swapped;
-    heap[index]->index = index;
-    heap[soonest]->index = soonest;
-    index = soonest;
-  }
-}
-
-static int timer_insert(struct stc_timer *timer) {
-  if (scheduler()->timer_count + 1 >= scheduler()->timer_capacity) {
-    if (scheduler()->timer_capacity > UINT32_MAX / 2) {
-      return -1;
-    }
-    uint32_t capacity =
-        scheduler()->timer_capacity == 0 ? initial_sleep_capacity : scheduler()->timer_capacity * 2;
-    void *memory =
-        realloc((void *)scheduler()->timer_heap, (size_t)capacity * sizeof(struct stc_timer *));
-    if (memory == nullptr) {
-      return -1;
-    }
-    scheduler()->timer_heap = (struct stc_timer **)memory;
-    scheduler()->timer_capacity = capacity;
-  }
-  uint32_t index = scheduler()->timer_count + 1;
-  scheduler()->timer_heap[index] = timer;
-  timer->index = index;
-  scheduler()->timer_count = index;
-  timer_sooner(index);
-  return 0;
-}
-
-static void timer_remove(struct stc_timer *timer) {
-  uint32_t index = timer->index;
-  uint32_t last = scheduler()->timer_count;
-  timer->index = 0;
-  scheduler()->timer_count = last - 1;
-  if (index == last) {
-    return;
-  }
-  scheduler()->timer_heap[index] = scheduler()->timer_heap[last];
-  scheduler()->timer_heap[index]->index = index;
-  timer_sooner(index);
-  timer_later(index);
-}
-
-static struct stc_timer *timer_pop() {
-  struct stc_timer *root = scheduler()->timer_heap[1];
-  uint32_t last = scheduler()->timer_count;
-  root->index = 0;
-  scheduler()->timer_count = last - 1;
-  if (last == 1) {
-    return root;
-  }
-  scheduler()->timer_heap[1] = scheduler()->timer_heap[last];
-  scheduler()->timer_heap[1]->index = 1;
-  timer_later(1);
-  return root;
-}
-
 static int next_deadline(uint64_t *deadline) {
-  int found = 0;
-  if (scheduler()->sleep_count > 0) {
-    *deadline = scheduler()->sleep_heap[1]->deadline;
-    found = 1;
+  if (scheduler()->sleep_count == 0) {
+    return 0;
   }
-  if (scheduler()->timer_count > 0) {
-    uint64_t when = scheduler()->timer_heap[1]->deadline;
-    if (found == 0 || when < *deadline) {
-      *deadline = when;
-    }
-    found = 1;
-  }
-  return found;
+  *deadline = scheduler()->sleep_heap[1]->deadline;
+  return 1;
 }
 
 static void rearm_timer() {
@@ -641,11 +524,6 @@ static void wake_due() {
       coroutine->timed_out = true;
     }
     enqueue_coroutine(coroutine);
-  }
-  while (scheduler()->timer_count > 0 && scheduler()->timer_heap[1]->deadline <= now) {
-    struct stc_timer *timer = timer_pop();
-    timer->queued = true;
-    enqueue_ready(&timer->ready);
   }
   rearm_timer();
 }
@@ -1560,125 +1438,6 @@ int stc_yield_poll_for(struct stc_poll *polls, size_t count, uint64_t nanosecond
   return await_poll(polls, count, &deadline);
 }
 
-struct timer_request {
-  uint64_t nanoseconds;
-  uint64_t interval;
-  void (*function)(void *);
-  void (*cleanup)(void *);
-  void *argument;
-};
-
-static struct stc_timer *schedule(const struct timer_request *request) {
-  if (!scheduler()->initialized || scheduler()->running_defers || request == nullptr ||
-      request->function == nullptr) {
-    unreachable();
-  }
-  uint64_t now = monotonic_now();
-  if (request->nanoseconds > UINT64_MAX - now) {
-    return nullptr;
-  }
-  struct stc_timer *timer = calloc(1, sizeof(*timer));
-  if (timer == nullptr) {
-    return nullptr;
-  }
-  timer->ready.kind = ready_timer;
-  timer->function = request->function;
-  timer->cleanup = request->cleanup;
-  timer->argument = request->argument;
-  timer->interval = request->interval;
-  timer->deadline = now + request->nanoseconds;
-  if (timer_insert(timer) != 0) {
-    free(timer);
-    return nullptr;
-  }
-  if (timer->index == 1) {
-    rearm_timer();
-  }
-  return timer;
-}
-
-struct stc_timer *stc_after(uint64_t nanoseconds, void (*function)(void *argument),
-                            void (*cleanup)(void *argument), void *argument) {
-  struct timer_request request = {
-      .nanoseconds = nanoseconds,
-      .function = function,
-      .cleanup = cleanup,
-      .argument = argument,
-  };
-  return schedule(&request);
-}
-
-struct stc_timer *stc_every(uint64_t nanoseconds, void (*function)(void *argument),
-                            void (*cleanup)(void *argument), void *argument) {
-  if (nanoseconds == 0) {
-    unreachable();
-  }
-  struct timer_request request = {
-      .nanoseconds = nanoseconds,
-      .interval = nanoseconds,
-      .function = function,
-      .cleanup = cleanup,
-      .argument = argument,
-  };
-  return schedule(&request);
-}
-
-void stc_untimer(struct stc_timer *timer) {
-  if (!scheduler()->initialized || timer == nullptr || timer->cleaning) {
-    unreachable();
-  }
-  timer->cleaning = true;
-  if (timer->queued) {
-    remove_ready(&timer->ready);
-    timer->queued = false;
-  }
-  if (timer->index != 0) {
-    bool root = timer->index == 1;
-    timer_remove(timer);
-    if (root) {
-      rearm_timer();
-    }
-  }
-  void (*cleanup)(void *) = timer->cleanup;
-  void *argument = timer->argument;
-  if (cleanup != nullptr) {
-    cleanup(argument);
-  }
-  if (timer != scheduler()->firing) {
-    free(timer);
-  }
-}
-
-static void run_timer(struct stc_timer *timer) {
-  timer->queued = false;
-  if (timer->interval != 0) {
-    uint64_t now = monotonic_now();
-    if (now > UINT64_MAX - timer->interval) {
-      stc_untimer(timer);
-      return;
-    }
-    timer->deadline = now + timer->interval;
-    if (timer_insert(timer) != 0) {
-      stc_untimer(timer);
-      return;
-    }
-    if (timer->index == 1) {
-      rearm_timer();
-    }
-  }
-  scheduler()->firing = timer;
-  timer->function(timer->argument);
-  struct stc_timer *done = scheduler()->firing;
-  scheduler()->firing = nullptr;
-  if (done->cleaning) {
-    free(done);
-    return;
-  }
-  if (done->interval == 0) {
-    stc_untimer(done);
-  }
-}
-
 enum { initial_queue_capacity = 8 };
 
 struct stc_queue {
@@ -2071,8 +1830,7 @@ static bool run_can_return() {
   if (scheduler()->condemned_head != nullptr) {
     unreachable();
   }
-  if (scheduler()->sleep_count != 0 || scheduler()->watcher_count != 0 ||
-      scheduler()->timer_count != 0) {
+  if (scheduler()->sleep_count != 0 || scheduler()->watcher_count != 0) {
     return false;
   }
   if (scheduler()->join_count != 0 || scheduler()->queue_count != 0) {
@@ -2089,8 +1847,7 @@ void stc_run() {
   scheduler()->stopping = false;
   for (;;) {
     reap_condemned();
-    if (scheduler()->sleep_count > 0 || scheduler()->watcher_count > 0 ||
-        scheduler()->timer_count > 0) {
+    if (scheduler()->sleep_count > 0 || scheduler()->watcher_count > 0) {
       if (scheduler()->ready_head == nullptr) {
         accept_blocked();
       } else {
@@ -2111,10 +1868,6 @@ void stc_run() {
       if (coroutine->finished) {
         destroy_coroutine(coroutine);
       }
-      continue;
-    }
-    if (next->kind == ready_timer) {
-      run_timer((struct stc_timer *)next);
       continue;
     }
     struct stc_watcher *watcher = (struct stc_watcher *)next;

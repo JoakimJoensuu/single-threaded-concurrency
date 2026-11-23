@@ -893,25 +893,6 @@ Ensure(watcher_kills_a_sleeping_coroutine) {
   close_pair();
 }
 
-static void timer_kills_the_reader(void *argument) {
-  struct parked_read *target = argument;
-  stc_kill(target->coroutine);
-  remember("killed");
-}
-
-Ensure(timer_kills_a_parked_reader) {
-  require_initialize();
-  assert_that(open_pair(), is_equal_to(0));
-  struct parked_read target = {nullptr};
-  target.coroutine = stc_submit(read_until_killed, nullptr);
-  assert_that(target.coroutine, is_non_null);
-  assert_that(stc_after(0, timer_kills_the_reader, nullptr, &target), is_non_null);
-  stc_run();
-  const char *names[] = {"before", "killed", "defer"};
-  expect(names, (int)(sizeof(names) / sizeof(names[0])));
-  close_pair();
-}
-
 static int was_canceled(int result) {
 #ifdef ECANCELED
   return result == -1 && errno == ECANCELED ? 1 : 0;
@@ -1048,77 +1029,6 @@ Ensure(self_is_the_running_coroutine) {
   const char *names[] = {"self"};
   expect(names, 1);
   assert_that(stc_self(), is_null);
-}
-
-static void remember_fired(void *argument) {
-  (void)argument;
-  remember("fired");
-}
-
-Ensure(after_runs_once) {
-  require_initialize();
-  assert_that(stc_after(0, remember_fired, nullptr, nullptr), is_non_null);
-  stc_run();
-  const char *names[] = {"fired"};
-  expect(names, 1);
-}
-
-static void remember_cleanup_argument(void *argument) {
-  remember(argument);
-}
-
-Ensure(untimer_runs_cleanup_without_firing) {
-  require_initialize();
-  struct stc_timer *timer = stc_after(pause_milliseconds * 1ULL * nanoseconds_per_millisecond,
-                                      remember_fired, remember_cleanup_argument, "cleanup");
-  assert_that(timer, is_non_null);
-  stc_untimer(timer);
-  stc_run();
-  const char *names[] = {"cleanup"};
-  expect(names, 1);
-}
-
-struct beats {
-  struct stc_timer *timer;
-  int heard;
-};
-
-static void hear_two(void *argument) {
-  struct beats *beats = argument;
-  beats->heard++;
-  remember("tick");
-  if (beats->heard == 2) {
-    stc_untimer(beats->timer);
-  }
-}
-
-Ensure(every_runs_until_untimer) {
-  require_initialize();
-  struct beats beats = {nullptr, 0};
-  beats.timer =
-      stc_every(pause_milliseconds * 1ULL * nanoseconds_per_millisecond, hear_two, nullptr, &beats);
-  assert_that(beats.timer, is_non_null);
-  stc_run();
-  const char *names[] = {"tick", "tick"};
-  expect(names, 2);
-  assert_that(beats.heard, is_equal_to(2));
-}
-
-static void stop_and_remember(void *argument) {
-  (void)argument;
-  stc_stop();
-  remember("stopped");
-}
-
-Ensure(a_timer_still_runs_after_stop) {
-  require_initialize();
-  assert_that(stc_submit(stop_and_remember, nullptr), is_non_null);
-  assert_that(stc_after(pause_milliseconds * 1ULL * nanoseconds_per_millisecond, remember_fired,
-                        nullptr, nullptr),
-              is_non_null);
-  stc_run();
-  const char *names[] = {"stopped", "fired"};
-  expect(names, 2);
 }
 
 static uint64_t milliseconds(int count) {
@@ -1272,26 +1182,6 @@ Ensure(yield_poll_for_returns_a_waiting_descriptor) {
   close_pair();
 }
 
-static void read_while_a_timer_fires(void *argument) {
-  (void)argument;
-  char byte = 0;
-  assert_that(stc_after(milliseconds(pause_milliseconds), remember_fired, nullptr, nullptr),
-              is_non_null);
-  intptr_t count =
-      stc_yield_read_for(fixture()->readable_end, &byte, 1, milliseconds(deadline_milliseconds));
-  remember(was_timed_out((int)count) != 0 ? "timed" : "read");
-}
-
-Ensure(a_timer_runs_during_a_timed_read) {
-  require_initialize();
-  assert_that(open_pair(), is_equal_to(0));
-  assert_that(stc_submit(read_while_a_timer_fires, nullptr), is_non_null);
-  stc_run();
-  const char *names[] = {"fired", "timed"};
-  expect(names, 2);
-  close_pair();
-}
-
 static void yield_then_finish(void *argument) {
   (void)argument;
   remember("work");
@@ -1385,29 +1275,38 @@ Ensure(kill_wakes_a_joiner) {
   expect(names, (int)(sizeof(names) / sizeof(names[0])));
 }
 
-static void join_the_target(void *argument) {
-  struct target *target = argument;
+static void join_the_sleeper(void *argument) {
+  struct callback_kill *target = argument;
   remember("waiting");
   stc_join(target->coroutine);
   remember("joined");
 }
 
-static void timer_kills_the_target(void *argument) {
-  struct target *target = argument;
+static void watcher_kills_joined(unsigned readiness, void *argument) {
+  struct callback_kill *target = argument;
+  (void)readiness;
+  struct stc_watcher *watcher = target->watcher;
+  target->watcher = nullptr;
   stc_kill(target->coroutine);
+  stc_unwatch(watcher);
   remember("killed");
 }
 
-Ensure(timer_kills_a_sleeping_coroutine) {
+Ensure(watcher_kills_a_joined_sleeper) {
   require_initialize();
-  struct target target = {nullptr};
+  assert_that(open_pair(), is_equal_to(0));
+  assert_that(send_byte(), is_equal_to(0));
+  struct callback_kill target = {nullptr, nullptr};
   target.coroutine = stc_submit(sleep_until_killed, nullptr);
   assert_that(target.coroutine, is_non_null);
-  assert_that(stc_submit(join_the_target, &target), is_non_null);
-  assert_that(stc_after(0, timer_kills_the_target, nullptr, &target), is_non_null);
+  assert_that(stc_submit(join_the_sleeper, &target), is_non_null);
+  target.watcher =
+      stc_watch(fixture()->readable_end, stc_readable, watcher_kills_joined, nullptr, &target);
+  assert_that(target.watcher, is_non_null);
   stc_run();
   const char *names[] = {"before", "waiting", "killed", "defer", "joined"};
   expect(names, (int)(sizeof(names) / sizeof(names[0])));
+  close_pair();
 }
 
 struct joined_worker {
@@ -1921,17 +1820,12 @@ int main() {
   add_test(suite, yield_poll_reports_the_readable_descriptor);
   add_test(suite, kill_of_a_parked_reader_does_not_resume);
   add_test(suite, watcher_kills_a_sleeping_coroutine);
-  add_test(suite, timer_kills_a_parked_reader);
   add_test(suite, stop_cancels_a_parked_sleep);
   add_test(suite, stop_rejects_a_new_sleep);
   add_test(suite, yield_still_switches_after_stop);
   add_test(suite, stop_cancels_a_parked_read);
   add_test(suite, a_watcher_still_runs_after_stop);
   add_test(suite, self_is_the_running_coroutine);
-  add_test(suite, after_runs_once);
-  add_test(suite, untimer_runs_cleanup_without_firing);
-  add_test(suite, every_runs_until_untimer);
-  add_test(suite, a_timer_still_runs_after_stop);
   add_test(suite, yield_read_for_returns_a_waiting_byte);
   add_test(suite, yield_read_for_times_out);
   add_test(suite, yield_read_for_waits_until_the_byte_arrives);
@@ -1940,12 +1834,11 @@ int main() {
   add_test(suite, yield_accept_for_times_out);
   add_test(suite, yield_write_for_returns_when_the_socket_is_writable);
   add_test(suite, yield_poll_for_returns_a_waiting_descriptor);
-  add_test(suite, a_timer_runs_during_a_timed_read);
   add_test(suite, join_waits_until_the_coroutine_finishes);
   add_test(suite, join_waits_for_a_queued_coroutine);
   add_test(suite, join_wakes_every_waiter);
   add_test(suite, kill_wakes_a_joiner);
-  add_test(suite, timer_kills_a_sleeping_coroutine);
+  add_test(suite, watcher_kills_a_joined_sleeper);
   add_test(suite, kill_before_start_wakes_a_joiner);
   add_test(suite, stop_leaves_a_join_until_the_coroutine_finishes);
   add_test(suite, pushes_keep_order);
