@@ -6,7 +6,6 @@
 
 struct stc_coroutine;
 struct stc_watcher;
-struct stc_timer;
 struct stc_queue;
 
 enum stc_readiness : unsigned {
@@ -30,7 +29,7 @@ enum stc_readiness : unsigned {
 /** @return 0, or -1 if setup fails. */
 int stc_initialize();
 
-/** Run until every coroutine has finished and no watcher or timer remains. */
+/** Run until every coroutine has finished and no watcher remains. */
 void stc_run();
 
 /**
@@ -83,7 +82,7 @@ int stc_defer(void (*function)(void *), void *argument);
 /**
  * Destroy a coroutine. Defers run on its stack.
  * The rest of its function does not run, and the handle is then invalid.
- * A watcher or timer may call this. Destruction finishes before another coroutine runs.
+ * A watcher may call this. Destruction finishes before another coroutine runs.
  */
 void stc_kill(struct stc_coroutine *coroutine);
 
@@ -175,28 +174,6 @@ void stc_modify(struct stc_watcher *watcher, unsigned readiness);
 
 /** Stop a watcher. The handle is then invalid. */
 void stc_unwatch(struct stc_watcher *watcher);
-
-/**
- * Run function once after a duration in nanoseconds.
- * Zero runs on the next turn. The function returns before another coroutine
- * runs, and it must not wait. It may kill a coroutine. cleanup runs when the timer
- * fires or is stopped.
- * @return The timer, or nullptr if it cannot be stored.
- */
-struct stc_timer *stc_after(uint64_t nanoseconds, void (*function)(void *argument),
-                            void (*cleanup)(void *argument), void *argument);
-
-/**
- * Run function every duration until stc_untimer. Zero is a programming error.
- * The function returns before another coroutine runs, and it must not wait.
- * It may kill a coroutine.
- * @return The timer, or nullptr if it cannot be stored.
- */
-struct stc_timer *stc_every(uint64_t nanoseconds, void (*function)(void *argument),
-                            void (*cleanup)(void *argument), void *argument);
-
-/** Stop a timer. The handle is then invalid. */
-void stc_untimer(struct stc_timer *timer);
 
 /**
  * Read once the descriptor can return bytes. A short read is returned.

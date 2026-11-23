@@ -36,14 +36,13 @@ enum {
   nanoseconds_per_millisecond = 1000000,
   nanoseconds_per_second      = 1000000000,
   listen_backlog              = 128,
-  tick_count                  = 2,
   party_count                 = 3,
   expected_timeouts           = 3,
   poll_count                  = 1,
   byte_length                 = 1,
   echo_byte                   = 'q',
   decimal                     = 10,
-  crossing_count              = 8,
+  crossing_count              = 3,
   pair_cleanup_count          = 2,
   pair_run_count              = 1,
 };
@@ -61,8 +60,6 @@ struct profile {
   int client_done;
   int watched;
   int cleaned;
-  int fired;
-  int ticks;
   int deferred;
   int killed;
   int stopped;
@@ -83,7 +80,6 @@ struct profile {
   struct stc_queue *side;
   struct connection *connections;
   struct stc_watcher *watcher;
-  struct stc_timer *repeater;
 };
 
 struct victim {
@@ -375,20 +371,6 @@ static void note_cleanup(void *argument) {
   profile->cleaned = 1;
 }
 
-static void note_fired(void *argument) {
-  struct profile *profile = argument;
-  profile->fired = 1;
-}
-
-static void tick(void *argument) {
-  struct profile *profile = argument;
-  profile->ticks++;
-  if (profile->ticks == tick_count && profile->repeater != nullptr) {
-    stc_untimer(profile->repeater);
-    profile->repeater = nullptr;
-  }
-}
-
 static void note_deferred(void *argument) {
   struct profile *profile = argument;
   profile->deferred = 1;
@@ -460,10 +442,6 @@ static int send_signal(struct profile *profile) {
 }
 
 static void release_background(struct profile *profile) {
-  if (profile->repeater != nullptr) {
-    stc_untimer(profile->repeater);
-    profile->repeater = nullptr;
-  }
   if (profile->watcher != nullptr) {
     stc_unwatch(profile->watcher);
     profile->watcher = nullptr;
@@ -510,20 +488,11 @@ struct crossings {
   struct stc_watcher *killer;
   struct stc_watcher *left;
   struct stc_watcher *right;
-  struct stc_watcher *watched;
-  struct stc_timer *later;
-  struct stc_timer *held;
   int ready;
   int deferred;
   int pending_ran;
   int pair_ran;
   int pair_cleaned;
-  int later_ran;
-  int later_cleaned;
-  int watched_ran;
-  int watched_cleaned;
-  int held_ran;
-  int held_cleaned;
   intptr_t left_reader;
   intptr_t left_writer;
   intptr_t right_reader;
@@ -568,10 +537,6 @@ static void watcher_kills(unsigned readiness, void *argument) {
   crossings->killer = nullptr;
   kill_marked(crossings);
   stc_unwatch(watcher);
-}
-
-static void timer_kills(void *argument) {
-  kill_marked(argument);
 }
 
 static int wait_until_asleep(struct crossings *crossings) {
@@ -656,109 +621,6 @@ static int cross_watchers_drop(struct crossings *crossings) {
   return 0;
 }
 
-static void later_runs(void *argument) {
-  struct crossings *crossings = argument;
-  crossings->later_ran = 1;
-}
-
-static void later_cleanup(void *argument) {
-  struct crossings *crossings = argument;
-  crossings->later_cleaned = 1;
-}
-
-static void cancel_later(void *argument) {
-  struct crossings *crossings = argument;
-  struct stc_timer *later = crossings->later;
-  crossings->later = nullptr;
-  stc_untimer(later);
-}
-
-static int cross_timer_untimers(struct crossings *crossings) {
-  crossings->later = stc_after(crossings->profile->bound, later_runs, later_cleanup, crossings);
-  if (crossings->later == nullptr || stc_after(0, cancel_later, nullptr, crossings) == nullptr) {
-    return -1;
-  }
-  while (crossings->later_cleaned == 0) {
-    stc_yield();
-  }
-  if (crossings->later_ran != 0) {
-    return -1;
-  }
-  crossings->profile->crossings++;
-  return 0;
-}
-
-static void watched_runs(unsigned readiness, void *argument) {
-  struct crossings *crossings = argument;
-  (void)readiness;
-  crossings->watched_ran = 1;
-}
-
-static void watched_cleanup(void *argument) {
-  struct crossings *crossings = argument;
-  crossings->watched_cleaned = 1;
-}
-
-static void timer_unwatches(void *argument) {
-  struct crossings *crossings = argument;
-  struct stc_watcher *watcher = crossings->watched;
-  crossings->watched = nullptr;
-  stc_unwatch(watcher);
-}
-
-static int cross_timer_unwatch(struct crossings *crossings) {
-  crossings->watched = stc_watch(crossings->profile->idle_reader, stc_readable, watched_runs,
-                                 watched_cleanup, crossings);
-  if (crossings->watched == nullptr ||
-      stc_after(0, timer_unwatches, nullptr, crossings) == nullptr) {
-    return -1;
-  }
-  while (crossings->watched_cleaned == 0) {
-    stc_yield();
-  }
-  if (crossings->watched_ran != 0) {
-    return -1;
-  }
-  crossings->profile->crossings++;
-  return 0;
-}
-
-static void held_runs(void *argument) {
-  struct crossings *crossings = argument;
-  crossings->held_ran = 1;
-}
-
-static void held_cleanup(void *argument) {
-  struct crossings *crossings = argument;
-  crossings->held_cleaned = 1;
-}
-
-static int cross_coroutine_untimer(struct crossings *crossings) {
-  crossings->held = stc_after(crossings->profile->bound, held_runs, held_cleanup, crossings);
-  if (crossings->held == nullptr) {
-    return -1;
-  }
-  struct stc_timer *held = crossings->held;
-  crossings->held = nullptr;
-  stc_untimer(held);
-  if (crossings->held_cleaned == 0 || crossings->held_ran != 0) {
-    return -1;
-  }
-  crossings->profile->crossings++;
-  return 0;
-}
-
-static int cross_timer_kills(struct crossings *crossings) {
-  crossings->sleeping = stc_submit(sleep_marked, crossings);
-  if (crossings->sleeping == nullptr || wait_until_asleep(crossings) != 0) {
-    return -1;
-  }
-  if (stc_after(0, timer_kills, nullptr, crossings) == nullptr) {
-    return -1;
-  }
-  return wait_until_deferred(crossings);
-}
-
 static void release_crossings(struct crossings *crossings) {
   if (crossings->killer != nullptr) {
     stc_unwatch(crossings->killer);
@@ -771,18 +633,6 @@ static void release_crossings(struct crossings *crossings) {
   if (crossings->right != nullptr) {
     stc_unwatch(crossings->right);
     crossings->right = nullptr;
-  }
-  if (crossings->watched != nullptr) {
-    stc_unwatch(crossings->watched);
-    crossings->watched = nullptr;
-  }
-  if (crossings->later != nullptr) {
-    stc_untimer(crossings->later);
-    crossings->later = nullptr;
-  }
-  if (crossings->held != nullptr) {
-    stc_untimer(crossings->held);
-    crossings->held = nullptr;
   }
   if (crossings->ready == 1 && crossings->sleeping != nullptr) {
     stc_kill(crossings->sleeping);
@@ -823,26 +673,8 @@ static int cross_removals(struct profile *profile) {
   if (result == 0) {
     result = cross_watchers_drop(&crossings);
   }
-  if (result == 0) {
-    result = cross_timer_kills(&crossings);
-  }
-  if (result == 0) {
-    result = cross_timer_untimers(&crossings);
-  }
-  if (result == 0) {
-    result = cross_timer_unwatch(&crossings);
-  }
-  if (result == 0) {
-    result = cross_coroutine_untimer(&crossings);
-  }
   release_crossings(&crossings);
   return result;
-}
-
-static void timer_stops(void *argument) {
-  struct profile *profile = argument;
-  stc_stop();
-  profile->crossings++;
 }
 
 static int finish_exercise(struct profile *profile, struct stc_queue *side,
@@ -855,11 +687,11 @@ static int finish_exercise(struct profile *profile, struct stc_queue *side,
   stc_discard(empty);
   stc_discard(side);
   profile->side = nullptr;
-  if (stc_submit(sleep_until_stopped, profile) == nullptr ||
-      stc_after(0, timer_stops, nullptr, profile) == nullptr) {
+  if (stc_submit(sleep_until_stopped, profile) == nullptr) {
     return -1;
   }
   stc_yield();
+  stc_stop();
   while (profile->stopped == 0) {
     stc_yield();
   }
@@ -880,14 +712,12 @@ static int exercise_remaining(struct profile *profile) {
     }
     return -1;
   }
-  profile->repeater = stc_every(nanoseconds_per_millisecond, tick, nullptr, profile);
-  if (stc_after(0, note_fired, nullptr, profile) == nullptr || profile->repeater == nullptr ||
-      stc_submit(finish_with_defer, profile) == nullptr) {
+  if (stc_submit(finish_with_defer, profile) == nullptr) {
     stc_discard(empty);
     return -1;
   }
   stc_yield();
-  while (profile->fired == 0 || profile->ticks < tick_count || profile->deferred == 0) {
+  while (profile->deferred == 0) {
     stc_yield();
   }
   if (stc_sleep(0) != 0) {
@@ -1021,10 +851,9 @@ int main(int argc, char **argv) {
   stc_run();
   uint64_t elapsed = clock_nanoseconds() - profile.started;
   int succeeded = profile.failed == 0 && profile.echoed == profile.rounds && profile.watched > 0 &&
-                  profile.cleaned == 1 && profile.fired == 1 && profile.ticks == tick_count &&
-                  profile.deferred == 1 && profile.killed == 1 && profile.stopped == 1 &&
-                  profile.handed == 1 && profile.timed_out == expected_timeouts &&
-                  profile.crossings == crossing_count;
+                  profile.cleaned == 1 && profile.deferred == 1 && profile.killed == 1 &&
+                  profile.stopped == 1 && profile.handed == 1 &&
+                  profile.timed_out == expected_timeouts && profile.crossings == crossing_count;
   printf("echoed %d\nnanoseconds %llu\n", profile.echoed, (unsigned long long)elapsed);
   close_profile(&profile, 1);
   return succeeded != 0 ? 0 : 1;
