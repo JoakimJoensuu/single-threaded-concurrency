@@ -4,7 +4,7 @@ Do not restate language or protocol standards.
 
 ## Language
 
-Library source is ISO C17. No extensions.
+Library source is ISO C11. No extensions.
 
 Cast only when there is no implicit conversion, and only when that is the
 most readable way.
