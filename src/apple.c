@@ -30,7 +30,7 @@ static int collect_ready(struct platform_state *platform, struct watch_event *re
   }
   struct kevent events[ready_batch_capacity];
   for (;;) {
-    int count = kevent(platform->wait_fd, nullptr, 0, events, capacity, timeout);
+    int count = kevent(platform->wait_fd, NULL, 0, events, capacity, timeout);
     if (count < 0) {
       if (errno == EINTR) {
         continue;
@@ -39,7 +39,7 @@ static int collect_ready(struct platform_state *platform, struct watch_event *re
     }
     for (int index = 0; index < count; index++) {
       struct wait_source *source = events[index].udata;
-      if (source == nullptr) {
+      if (source == NULL) {
         unreachable();
       }
       ready[index].source = source;
@@ -77,7 +77,7 @@ static int collect_ready(struct platform_state *platform, struct watch_event *re
   }
 }
 
-size_t page_size() {
+size_t page_size(void) {
   long value = sysconf(_SC_PAGESIZE);
   if (value <= 0) {
     return 0;
@@ -94,16 +94,16 @@ void release_stack(void *mapping, size_t mapping_size) {
 void *create_stack(size_t mapping_size) {
   size_t page = page_size();
   if (page == 0 || mapping_size < page) {
-    return nullptr;
+    return NULL;
   }
   void *mapping =
-      mmap(nullptr, mapping_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      mmap(NULL, mapping_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (mapping == MAP_FAILED) {
-    return nullptr;
+    return NULL;
   }
   if (mprotect(mapping, page, PROT_NONE) != 0) {
     release_stack(mapping, mapping_size);
-    return nullptr;
+    return NULL;
   }
   return mapping;
 }
@@ -126,7 +126,7 @@ int read_stack_limit(size_t *limit) {
 int read_scheduler_stack(void **low, size_t *size) {
   void *high = pthread_get_stackaddr_np(pthread_self());
   size_t stack_size = pthread_get_stacksize_np(pthread_self());
-  if (high == nullptr || stack_size == 0) {
+  if (high == NULL || stack_size == 0) {
     return -1;
   }
   unsigned char *top = high;
@@ -135,7 +135,7 @@ int read_scheduler_stack(void **low, size_t *size) {
   return 0;
 }
 
-void prepare_context(struct switch_context *context, void *stack_top, void (*entry)()) {
+void prepare_context(struct switch_context *context, void *stack_top, void (*entry)(void)) {
   context->stack_pointer = prepare_entry(stack_top, entry);
 }
 
@@ -146,7 +146,7 @@ void swap_context(struct switch_context *origin, struct switch_context *target, 
   swap_stacks(&origin->stack_pointer, &target->stack_pointer);
 }
 
-uint64_t monotonic_now() {
+uint64_t monotonic_now(void) {
   struct timespec time;
   if (clock_gettime(CLOCK_MONOTONIC, &time) != 0) {
     unreachable();
@@ -170,7 +170,7 @@ int arm_timer(struct platform_state *platform, uint64_t deadline) {
   struct kevent change;
   EV_SET(&change, 1, EVFILT_TIMER, EV_ADD | EV_ENABLE | EV_ONESHOT, NOTE_NSECONDS,
          (intptr_t)remaining, &platform->timer_source);
-  if (kevent(platform->wait_fd, &change, 1, nullptr, 0, nullptr) == -1) {
+  if (kevent(platform->wait_fd, &change, 1, NULL, 0, NULL) == -1) {
     return -1;
   }
   platform->timer_armed = true;
@@ -182,8 +182,8 @@ void disarm_timer(struct platform_state *platform) {
     return;
   }
   struct kevent change;
-  EV_SET(&change, 1, EVFILT_TIMER, EV_DELETE, 0, 0, nullptr);
-  if (kevent(platform->wait_fd, &change, 1, nullptr, 0, nullptr) == -1 && errno != ENOENT) {
+  EV_SET(&change, 1, EVFILT_TIMER, EV_DELETE, 0, 0, NULL);
+  if (kevent(platform->wait_fd, &change, 1, NULL, 0, NULL) == -1 && errno != ENOENT) {
     unreachable();
   }
   platform->timer_armed = false;
@@ -194,7 +194,7 @@ void clear_timer(struct platform_state *platform) {
 }
 
 int wait_ready(struct platform_state *platform, struct watch_event *ready, int capacity) {
-  return collect_ready(platform, ready, capacity, nullptr);
+  return collect_ready(platform, ready, capacity, NULL);
 }
 
 int poll_ready(struct platform_state *platform, struct watch_event *ready, int capacity) {
@@ -206,8 +206,8 @@ static int update_filter(struct platform_state *platform, uintptr_t ident, int f
                          struct wait_source *source) {
   struct kevent change;
   EV_SET(&change, ident, filter, enabled ? EV_ADD | EV_ENABLE : EV_DELETE, 0, 0,
-         enabled ? source : nullptr);
-  if (kevent(platform->wait_fd, &change, 1, nullptr, 0, nullptr) == -1) {
+         enabled ? source : NULL);
+  if (kevent(platform->wait_fd, &change, 1, NULL, 0, NULL) == -1) {
     if (!enabled && errno == ENOENT) {
       return 0;
     }
@@ -216,7 +216,7 @@ static int update_filter(struct platform_state *platform, uintptr_t ident, int f
   return 0;
 }
 
-static unsigned unsupported_readiness() {
+static unsigned unsupported_readiness(void) {
   return stc_message | stc_write_band | stc_exclusive | stc_wakeup;
 }
 
@@ -239,7 +239,7 @@ static int set_filters(struct platform_state *platform, uintptr_t ident, struct 
 }
 
 int add_watch(struct platform_state *platform, const struct watch_request *request) {
-  if (request == nullptr || request->source == nullptr) {
+  if (request == NULL || request->source == NULL) {
     return -1;
   }
   int watched = descriptor_of(request->descriptor);
@@ -250,7 +250,7 @@ int add_watch(struct platform_state *platform, const struct watch_request *reque
 }
 
 void modify_watch(struct platform_state *platform, const struct watch_request *request) {
-  if (request == nullptr || request->source == nullptr) {
+  if (request == NULL || request->source == NULL) {
     unreachable();
   }
   int watched = descriptor_of(request->descriptor);
@@ -270,8 +270,8 @@ void remove_watch(struct platform_state *platform, intptr_t descriptor) {
     unreachable();
   }
   uintptr_t ident = (uintptr_t)watched;
-  if (update_filter(platform, ident, EVFILT_READ, false, nullptr) != 0 ||
-      update_filter(platform, ident, EVFILT_WRITE, false, nullptr) != 0) {
+  if (update_filter(platform, ident, EVFILT_READ, false, NULL) != 0 ||
+      update_filter(platform, ident, EVFILT_WRITE, false, NULL) != 0) {
     unreachable();
   }
 }
@@ -300,7 +300,7 @@ int enable_nonblocking(intptr_t descriptor) {
   return fcntl(watched, F_SETFL, (int)(flags | nonblocking)) == -1 ? -1 : 0;
 }
 
-bool transfer_blocked() {
+bool transfer_blocked(void) {
   return errno == EAGAIN || errno == EWOULDBLOCK;
 }
 
@@ -347,7 +347,7 @@ intptr_t transfer_accept(intptr_t descriptor) {
     return -1;
   }
   for (;;) {
-    int accepted = accept(watched, nullptr, nullptr);
+    int accepted = accept(watched, NULL, NULL);
     if (accepted >= 0) {
       return accepted;
     }
@@ -359,7 +359,7 @@ intptr_t transfer_accept(intptr_t descriptor) {
 
 int transfer_connect(intptr_t descriptor, const void *address, size_t length) {
   int watched = descriptor_of(descriptor);
-  if (watched < 0 || address == nullptr || length == 0 || length > INT_MAX) {
+  if (watched < 0 || address == NULL || length == 0 || length > INT_MAX) {
     errno = EINVAL;
     return -1;
   }

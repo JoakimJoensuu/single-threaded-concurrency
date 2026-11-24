@@ -14,12 +14,12 @@ enum {
 };
 
 static void *address_from(uintptr_t value) {
-  void *address = nullptr;
+  void *address = NULL;
   memcpy((void *)&address, (const void *)&value, sizeof address);
   return address;
 }
 
-static uintptr_t entry_bits(void (*entry)()) {
+static uintptr_t entry_bits(void (*entry)(void)) {
   uintptr_t bits = 0;
   memcpy((void *)&bits, (const void *)&entry, sizeof bits);
   return bits;
@@ -31,7 +31,7 @@ static void keep_teb(CONTEXT *registers) {
 }
 #endif
 
-size_t page_size() {
+size_t page_size(void) {
   SYSTEM_INFO info;
   GetSystemInfo(&info);
   return info.dwPageSize;
@@ -47,23 +47,23 @@ void release_stack(void *mapping, size_t mapping_size) {
 void *create_stack(size_t mapping_size) {
   size_t page = page_size();
   if (page == 0 || mapping_size < page) {
-    return nullptr;
+    return NULL;
   }
-  void *mapping = VirtualAlloc(nullptr, mapping_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-  if (mapping == nullptr) {
-    return nullptr;
+  void *mapping = VirtualAlloc(NULL, mapping_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+  if (mapping == NULL) {
+    return NULL;
   }
   DWORD previous = 0;
   if (VirtualProtect(mapping, page, PAGE_NOACCESS, &previous) == 0) {
     release_stack(mapping, mapping_size);
-    return nullptr;
+    return NULL;
   }
   return mapping;
 }
 
 int read_stack_limit(size_t *limit) {
-  void *image = GetModuleHandleW(nullptr);
-  if (image == nullptr) {
+  void *image = GetModuleHandleW(NULL);
+  if (image == NULL) {
     return -1;
   }
   IMAGE_DOS_HEADER dos;
@@ -93,8 +93,8 @@ int read_scheduler_stack(void **low, size_t *size) {
   return 0;
 }
 
-void prepare_context(struct switch_context *context, void *stack_top, void (*entry)()) {
-  alignas(16) CONTEXT current;
+void prepare_context(struct switch_context *context, void *stack_top, void (*entry)(void)) {
+  _Alignas(16) CONTEXT current;
   RtlCaptureContext(&current);
   context->registers = current;
   context->captured = false;
@@ -125,7 +125,7 @@ void swap_context(struct switch_context *origin, struct switch_context *target, 
 #if defined(_M_ARM64) || defined(__aarch64__)
     unsigned char *low = stack;
     struct _TEB *teb = NtCurrentTeb();
-    NT_TIB *tib = nullptr;
+    NT_TIB *tib = NULL;
     memcpy(&tib, &teb, sizeof tib);
     tib->StackLimit = low;
     tib->StackBase = low + stack_size;
@@ -133,13 +133,13 @@ void swap_context(struct switch_context *origin, struct switch_context *target, 
     (void)stack;
     (void)stack_size;
 #endif
-    RtlRestoreContext(&target->registers, nullptr);
+    RtlRestoreContext(&target->registers, NULL);
     unreachable();
   }
   origin->captured = false;
 }
 
-uint64_t monotonic_now() {
+uint64_t monotonic_now(void) {
   static LARGE_INTEGER frequency;
   static bool ready = false;
   if (!ready) {
@@ -156,7 +156,7 @@ uint64_t monotonic_now() {
          remainder * (uint64_t)nanoseconds_per_second / per_second;
 }
 
-static int ensure_sockets() {
+static int ensure_sockets(void) {
   static bool started = false;
   if (started) {
     return 0;
@@ -177,22 +177,22 @@ static int grow_watches(struct platform_state *platform) {
       platform->watch_capacity == 0 ? initial_watch_capacity : platform->watch_capacity * 2;
   void *sources =
       realloc((void *)platform->watch_sources, (size_t)capacity * sizeof(struct wait_source *));
-  if (sources == nullptr) {
+  if (sources == NULL) {
     return -1;
   }
   platform->watch_sources = (struct wait_source **)sources;
   void *polls = realloc((void *)platform->watch_polls, (size_t)capacity * sizeof(WSAPOLLFD));
-  if (polls == nullptr) {
+  if (polls == NULL) {
     return -1;
   }
   platform->watch_polls = (WSAPOLLFD *)polls;
   void *events = realloc((void *)platform->watch_events, (size_t)capacity * sizeof(WSAEVENT));
-  if (events == nullptr) {
+  if (events == NULL) {
     return -1;
   }
   platform->watch_events = (WSAEVENT *)events;
   void *active = realloc((void *)platform->watch_active, (size_t)capacity * sizeof(uint8_t));
-  if (active == nullptr) {
+  if (active == NULL) {
     return -1;
   }
   platform->watch_active = (uint8_t *)active;
@@ -200,7 +200,7 @@ static int grow_watches(struct platform_state *platform) {
   return 0;
 }
 
-static unsigned unsupported_readiness() {
+static unsigned unsupported_readiness(void) {
   return stc_message | stc_read_hangup | stc_exclusive | stc_wakeup;
 }
 
@@ -435,19 +435,18 @@ int open_platform(struct platform_state *platform) {
   platform->timer_source.timer = true;
   platform->timer_armed = false;
   platform->timer_deadline = 0;
-  platform->watch_sources = nullptr;
-  platform->watch_polls = nullptr;
-  platform->watch_events = nullptr;
-  platform->watch_active = nullptr;
+  platform->watch_sources = NULL;
+  platform->watch_polls = NULL;
+  platform->watch_events = NULL;
+  platform->watch_active = NULL;
   platform->watch_count = 0;
   platform->watch_capacity = 0;
   DWORD flags = 0;
 #ifdef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
   flags = CREATE_WAITABLE_TIMER_HIGH_RESOLUTION;
 #endif
-  platform->timer =
-      CreateWaitableTimerExW(nullptr, nullptr, flags, TIMER_MODIFY_STATE | SYNCHRONIZE);
-  if (platform->timer == nullptr) {
+  platform->timer = CreateWaitableTimerExW(NULL, NULL, flags, TIMER_MODIFY_STATE | SYNCHRONIZE);
+  if (platform->timer == NULL) {
     return -1;
   }
   return 0;
@@ -462,7 +461,7 @@ int arm_timer(struct platform_state *platform, uint64_t deadline) {
   }
   LARGE_INTEGER due;
   due.QuadPart = -(LONGLONG)ticks;
-  if (SetWaitableTimer(platform->timer, &due, 0, nullptr, nullptr, FALSE) == 0) {
+  if (SetWaitableTimer(platform->timer, &due, 0, NULL, NULL, FALSE) == 0) {
     return -1;
   }
   platform->timer_deadline = deadline;
@@ -529,7 +528,7 @@ int poll_ready(struct platform_state *platform, struct watch_event *ready, int c
 }
 
 int add_watch(struct platform_state *platform, const struct watch_request *request) {
-  if (request == nullptr || request->source == nullptr || request->descriptor < 0 ||
+  if (request == NULL || request->source == NULL || request->descriptor < 0 ||
       (request->readiness & unsupported_readiness()) != 0 || ensure_sockets() != 0) {
     return -1;
   }
@@ -557,7 +556,7 @@ int add_watch(struct platform_state *platform, const struct watch_request *reque
 }
 
 void modify_watch(struct platform_state *platform, const struct watch_request *request) {
-  if (request == nullptr || request->source == nullptr ||
+  if (request == NULL || request->source == NULL ||
       (request->readiness & unsupported_readiness()) != 0) {
     unreachable();
   }
@@ -574,7 +573,7 @@ void modify_watch(struct platform_state *platform, const struct watch_request *r
 
 void silence_watch(struct platform_state *platform, intptr_t descriptor) {
   int index = find_watch(platform, descriptor);
-  if (index < 0 || WSAEventSelect(platform->watch_polls[index].fd, nullptr, 0) != 0) {
+  if (index < 0 || WSAEventSelect(platform->watch_polls[index].fd, NULL, 0) != 0) {
     unreachable();
   }
   platform->watch_active[index] = 0;
@@ -585,7 +584,7 @@ void remove_watch(struct platform_state *platform, intptr_t descriptor) {
   if (index < 0) {
     unreachable();
   }
-  WSAEventSelect(platform->watch_polls[index].fd, nullptr, 0);
+  WSAEventSelect(platform->watch_polls[index].fd, NULL, 0);
   WSACloseEvent(platform->watch_events[index]);
   uint32_t last = platform->watch_count - 1;
   uint32_t slot = (uint32_t)index;
@@ -623,7 +622,7 @@ int enable_nonblocking(intptr_t descriptor) {
   return 0;
 }
 
-bool transfer_blocked() {
+bool transfer_blocked(void) {
   int error = WSAGetLastError();
   return error == WSAEWOULDBLOCK || error == WSAEINPROGRESS;
 }
@@ -668,7 +667,7 @@ intptr_t transfer_accept(intptr_t descriptor) {
     return -1;
   }
   for (;;) {
-    SOCKET accepted = accept(socket, nullptr, nullptr);
+    SOCKET accepted = accept(socket, NULL, NULL);
     if (accepted != INVALID_SOCKET) {
       return (intptr_t)(uintptr_t)accepted;
     }
@@ -680,7 +679,7 @@ intptr_t transfer_accept(intptr_t descriptor) {
 
 int transfer_connect(intptr_t descriptor, const void *address, size_t length) {
   SOCKET socket = socket_of(descriptor);
-  if (socket == INVALID_SOCKET || address == nullptr || length == 0 || length > INT_MAX) {
+  if (socket == INVALID_SOCKET || address == NULL || length == 0 || length > INT_MAX) {
     return -1;
   }
   int address_length = (int)length;

@@ -52,7 +52,7 @@ static int open_pair(intptr_t ends[2]) {
     closesocket(listener);
     return -1;
   }
-  SOCKET server = accept(listener, nullptr, nullptr);
+  SOCKET server = accept(listener, NULL, NULL);
   closesocket(listener);
   if (server == INVALID_SOCKET) {
     closesocket(client);
@@ -90,7 +90,7 @@ static void print_byte(void *argument) {
   transferred->saw = 1;
 }
 
-int main() {
+int main(void) {
   intptr_t ends[2];
   struct transferred transferred = {0};
   if (stc_initialize() != 0 || open_pair(ends) != 0) {
@@ -98,8 +98,7 @@ int main() {
   }
   transferred.reader = ends[0];
   transferred.writer = ends[1];
-  if (stc_submit(print_byte, &transferred) == nullptr ||
-      stc_submit(send_byte, &transferred) == nullptr) {
+  if (stc_submit(print_byte, &transferred) == NULL || stc_submit(send_byte, &transferred) == NULL) {
     return 1;
   }
   stc_run();

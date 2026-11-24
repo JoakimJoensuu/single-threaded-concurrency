@@ -55,7 +55,7 @@ static int open_pair(intptr_t ends[2]) {
     closesocket(listener);
     return -1;
   }
-  SOCKET server = accept(listener, nullptr, nullptr);
+  SOCKET server = accept(listener, NULL, NULL);
   closesocket(listener);
   if (server == INVALID_SOCKET) {
     closesocket(client);
@@ -86,12 +86,12 @@ static void read_briefly(void *argument) {
   }
 }
 
-int main() {
+int main(void) {
   intptr_t ends[2];
   if (stc_initialize() != 0 || open_pair(ends) != 0) {
     return 1;
   }
-  if (stc_submit(read_briefly, &ends[0]) == nullptr) {
+  if (stc_submit(read_briefly, &ends[0]) == NULL) {
     return 1;
   }
   stc_run();

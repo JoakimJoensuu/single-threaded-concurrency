@@ -21,7 +21,7 @@ struct pull_example {
 
 static void pull_briefly(void *argument) {
   struct pull_example *example = argument;
-  void *value = nullptr;
+  void *value = NULL;
   if (stc_pull_for(example->queue, &value,
                    pause_milliseconds * 1ULL * nanoseconds_per_millisecond) != 0 &&
       errno == ETIMEDOUT) {
@@ -30,13 +30,13 @@ static void pull_briefly(void *argument) {
   }
 }
 
-int main() {
-  struct pull_example example = {nullptr, 0};
+int main(void) {
+  struct pull_example example = {NULL, 0};
   if (stc_initialize() != 0) {
     return 1;
   }
   example.queue = stc_queue();
-  if (example.queue == nullptr || stc_submit(pull_briefly, &example) == nullptr) {
+  if (example.queue == NULL || stc_submit(pull_briefly, &example) == NULL) {
     return 1;
   }
   stc_run();

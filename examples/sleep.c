@@ -26,14 +26,14 @@ static void print_second(void *argument) {
   printf("second\n");
 }
 
-int main() {
+int main(void) {
   if (stc_initialize() != 0) {
     return 1;
   }
-  if (stc_submit(sleeper, nullptr) == nullptr) {
+  if (stc_submit(sleeper, NULL) == NULL) {
     return 1;
   }
-  if (stc_submit(print_second, nullptr) == nullptr) {
+  if (stc_submit(print_second, NULL) == NULL) {
     return 1;
   }
   stc_run();

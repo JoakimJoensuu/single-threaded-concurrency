@@ -4,33 +4,35 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifndef unreachable
+#define unreachable() __builtin_unreachable()
+#endif
+
 struct stc_coroutine;
 struct stc_watcher;
 struct stc_queue;
 
-enum stc_readiness : unsigned {
-  stc_readable     = 0x001,
-  stc_priority     = 0x002,
-  stc_writable     = 0x004,
-  stc_error        = 0x008,
-  stc_hangup       = 0x010,
-  stc_read_normal  = 0x040,
-  stc_read_band    = 0x080,
-  stc_write_normal = 0x100,
-  stc_write_band   = 0x200,
-  stc_message      = 0x400,
-  stc_read_hangup  = 0x2000,
-  stc_exclusive    = 1U << 28U,
-  stc_wakeup       = 1U << 29U,
-  stc_once         = 1U << 30U,
-  stc_edge         = 1U << 31U,
-};
+static const unsigned stc_readable = 0x001U;
+static const unsigned stc_priority = 0x002U;
+static const unsigned stc_writable = 0x004U;
+static const unsigned stc_error = 0x008U;
+static const unsigned stc_hangup = 0x010U;
+static const unsigned stc_read_normal = 0x040U;
+static const unsigned stc_read_band = 0x080U;
+static const unsigned stc_write_normal = 0x100U;
+static const unsigned stc_write_band = 0x200U;
+static const unsigned stc_message = 0x400U;
+static const unsigned stc_read_hangup = 0x2000U;
+static const unsigned stc_exclusive = 1U << 28U;
+static const unsigned stc_wakeup = 1U << 29U;
+static const unsigned stc_once = 1U << 30U;
+static const unsigned stc_edge = 1U << 31U;
 
 /** @return 0, or -1 if setup fails. */
-int stc_initialize();
+int stc_initialize(void);
 
 /** Run until every coroutine has finished and no watcher remains. */
-void stc_run();
+void stc_run(void);
 
 /**
  * Fail parked sleeps, descriptor waits, and queue waits for the rest of this run.
@@ -39,23 +41,23 @@ void stc_run();
  * does the same without blocking. A pull of a value already stored still returns it.
  * stc_yield still yields. Watchers keep running.
  */
-void stc_stop();
+void stc_stop(void);
 
 /** @return 1 after stc_stop until stc_run returns, otherwise 0. */
-int stc_stopping();
+int stc_stopping(void);
 
-/** @return The running coroutine, or nullptr on the scheduler stack. */
-struct stc_coroutine *stc_self();
+/** @return The running coroutine, or NULL on the scheduler stack. */
+struct stc_coroutine *stc_self(void);
 
 /**
  * Queue a coroutine. It starts when stc_run reaches it.
  * The stack is the size a new thread would get.
- * @return The coroutine, or nullptr if its stack cannot be created.
+ * @return The coroutine, or NULL if its stack cannot be created.
  */
 struct stc_coroutine *stc_submit(void (*function)(void *), void *argument);
 
 /** Let another queued coroutine run. The caller's locals stay. */
-void stc_yield();
+void stc_yield(void);
 
 struct stc_poll {
   intptr_t descriptor;
@@ -77,7 +79,7 @@ int stc_sleep(uint64_t nanoseconds);
 int stc_defer(void (*function)(void *), void *argument);
 
 /** Finish the running coroutine. Defers run, and this call does not return. */
-[[noreturn]] void stc_finish();
+_Noreturn void stc_finish(void);
 
 /**
  * Destroy a coroutine. Defers run on its stack.
@@ -99,9 +101,9 @@ void stc_join(struct stc_coroutine *coroutine);
 int stc_join_for(struct stc_coroutine *coroutine, uint64_t nanoseconds);
 
 /**
- * @return The queue, or nullptr if it cannot be stored.
+ * @return The queue, or NULL if it cannot be stored.
  */
-struct stc_queue *stc_queue();
+struct stc_queue *stc_queue(void);
 
 /**
  * Store a value. Parks while the queue is at its limit.
@@ -163,7 +165,7 @@ void stc_discard(struct stc_queue *queue);
  * It may kill a coroutine.
  * One watcher per descriptor. cleanup runs when the watcher is unwatched.
  * On Windows the descriptor is a socket. Unwatch before closing it.
- * @return The watcher, or nullptr if it cannot be stored.
+ * @return The watcher, or NULL if it cannot be stored.
  */
 struct stc_watcher *stc_watch(intptr_t descriptor, unsigned readiness,
                               void (*function)(unsigned readiness, void *argument),

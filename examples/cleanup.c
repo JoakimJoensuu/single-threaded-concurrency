@@ -52,21 +52,21 @@ static void kill_parked(void *argument) {
   printf("killer\n");
 }
 
-int main() {
+int main(void) {
   if (stc_initialize() != 0) {
     return 1;
   }
-  if (stc_submit(complete, nullptr) == nullptr) {
+  if (stc_submit(complete, NULL) == NULL) {
     return 1;
   }
-  if (stc_submit(leave, nullptr) == nullptr) {
+  if (stc_submit(leave, NULL) == NULL) {
     return 1;
   }
-  struct stc_coroutine *parked = stc_submit(park, nullptr);
-  if (parked == nullptr) {
+  struct stc_coroutine *parked = stc_submit(park, NULL);
+  if (parked == NULL) {
     return 1;
   }
-  if (stc_submit(kill_parked, parked) == nullptr) {
+  if (stc_submit(kill_parked, parked) == NULL) {
     return 1;
   }
   stc_run();

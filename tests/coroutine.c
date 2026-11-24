@@ -19,6 +19,7 @@
 
 #include <cgreen/assertions.h>
 #include <cgreen/constraint_syntax_helpers.h>
+#include <cgreen/internal/suite_internal.h>
 #include <cgreen/reporter.h>
 #include <cgreen/runner.h>
 #include <cgreen/suite.h>
@@ -41,7 +42,7 @@ struct trace {
   int kept_value;
 };
 
-static struct trace *trace() {
+static struct trace *trace(void) {
   static struct trace current;
   return &current;
 }
@@ -137,7 +138,7 @@ static void record_ran(void *argument) {
   remember("ran");
 }
 
-static void require_initialize() {
+static void require_initialize(void) {
   assert_that(stc_initialize(), is_equal_to(0));
 }
 
@@ -152,8 +153,8 @@ Ensure(run_with_no_coroutines) {
 
 Ensure(locals_survive_a_yield) {
   require_initialize();
-  assert_that(stc_submit(keep_local, nullptr), is_non_null);
-  assert_that(stc_submit(occupy_stack, nullptr), is_non_null);
+  assert_that(stc_submit(keep_local, NULL), is_non_null);
+  assert_that(stc_submit(occupy_stack, NULL), is_non_null);
   stc_run();
   assert_that(trace()->kept_value, is_equal_to(2));
 }
@@ -178,7 +179,7 @@ Ensure(a_coroutine_finishes_before_the_next) {
 
 Ensure(defers_run_latest_first) {
   require_initialize();
-  assert_that(stc_submit(finish_with_defers, nullptr), is_non_null);
+  assert_that(stc_submit(finish_with_defers, NULL), is_non_null);
   stc_run();
   const char *names[] = {"body", "second", "first"};
   expect(names, (int)(sizeof(names) / sizeof(names[0])));
@@ -186,7 +187,7 @@ Ensure(defers_run_latest_first) {
 
 Ensure(finish_runs_defers_and_does_not_continue) {
   require_initialize();
-  assert_that(stc_submit(leave_early, nullptr), is_non_null);
+  assert_that(stc_submit(leave_early, NULL), is_non_null);
   assert_that(stc_submit(record_once, "next"), is_non_null);
   stc_run();
   const char *names[] = {"before", "defer", "next"};
@@ -195,8 +196,8 @@ Ensure(finish_runs_defers_and_does_not_continue) {
 
 Ensure(kill_runs_defers_and_does_not_resume) {
   require_initialize();
-  struct target target = {nullptr};
-  target.coroutine = stc_submit(pause_for_kill, nullptr);
+  struct target target = {NULL};
+  target.coroutine = stc_submit(pause_for_kill, NULL);
   assert_that(target.coroutine, is_non_null);
   assert_that(stc_submit(kill_target, &target), is_non_null);
   stc_run();
@@ -206,9 +207,9 @@ Ensure(kill_runs_defers_and_does_not_resume) {
 
 Ensure(kill_before_start_does_not_run_the_coroutine) {
   require_initialize();
-  struct target target = {nullptr};
+  struct target target = {NULL};
   assert_that(stc_submit(kill_target, &target), is_non_null);
-  target.coroutine = stc_submit(record_ran, nullptr);
+  target.coroutine = stc_submit(record_ran, NULL);
   assert_that(target.coroutine, is_non_null);
   stc_run();
   const char *names[] = {"killed"};
@@ -246,7 +247,7 @@ static void sleep_until_killed(void *argument) {
 
 Ensure(sleep_lets_another_coroutine_run) {
   require_initialize();
-  assert_that(stc_submit(sleep_briefly, nullptr), is_non_null);
+  assert_that(stc_submit(sleep_briefly, NULL), is_non_null);
   assert_that(stc_submit(record_once, "during"), is_non_null);
   stc_run();
   const char *names[] = {"before", "during", "after"};
@@ -255,8 +256,8 @@ Ensure(sleep_lets_another_coroutine_run) {
 
 Ensure(sleeps_wake_in_deadline_order) {
   require_initialize();
-  assert_that(stc_submit(sleep_short, nullptr), is_non_null);
-  assert_that(stc_submit(sleep_long, nullptr), is_non_null);
+  assert_that(stc_submit(sleep_short, NULL), is_non_null);
+  assert_that(stc_submit(sleep_long, NULL), is_non_null);
   assert_that(stc_submit(record_once, "middle"), is_non_null);
   stc_run();
   const char *names[] = {"short", "long", "middle", "short-done", "long-done"};
@@ -265,8 +266,8 @@ Ensure(sleeps_wake_in_deadline_order) {
 
 Ensure(kill_of_a_sleeper_does_not_resume) {
   require_initialize();
-  struct target target = {nullptr};
-  target.coroutine = stc_submit(sleep_until_killed, nullptr);
+  struct target target = {NULL};
+  target.coroutine = stc_submit(sleep_until_killed, NULL);
   assert_that(target.coroutine, is_non_null);
   assert_that(stc_submit(kill_target, &target), is_non_null);
   stc_run();
@@ -281,12 +282,12 @@ struct watch_fixture {
   int ticks;
 };
 
-static struct watch_fixture *fixture() {
+static struct watch_fixture *fixture(void) {
   static struct watch_fixture current;
   return &current;
 }
 
-static int open_pair() {
+static int open_pair(void) {
 #ifdef _WIN32
   WSADATA data;
   if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
@@ -325,7 +326,7 @@ static int open_pair() {
   }
   timeout = 0;
   setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, (const char *)&timeout, timeout_size);
-  SOCKET server = accept(listener, nullptr, nullptr);
+  SOCKET server = accept(listener, NULL, NULL);
   closesocket(listener);
   if (server == INVALID_SOCKET) {
     closesocket(client);
@@ -345,7 +346,7 @@ static int open_pair() {
 #endif
 }
 
-static void close_pair() {
+static void close_pair(void) {
 #ifdef _WIN32
   closesocket((SOCKET)(uintptr_t)fixture()->readable_end);
   closesocket((SOCKET)(uintptr_t)fixture()->writable_end);
@@ -355,7 +356,7 @@ static void close_pair() {
 #endif
 }
 
-static int send_byte() {
+static int send_byte(void) {
   char byte = 'x';
 #ifdef _WIN32
   return send((SOCKET)(uintptr_t)fixture()->writable_end, &byte, 1, 0) == 1 ? 0 : -1;
@@ -364,7 +365,7 @@ static int send_byte() {
 #endif
 }
 
-static int read_byte() {
+static int read_byte(void) {
   char byte = 0;
 #ifdef _WIN32
   return recv((SOCKET)(uintptr_t)fixture()->readable_end, &byte, 1, 0) == 1 ? 0 : -1;
@@ -416,8 +417,7 @@ static void tick(void *argument) {
 Ensure(watcher_runs_when_the_descriptor_is_readable) {
   require_initialize();
   assert_that(open_pair(), is_equal_to(0));
-  fixture()->watcher =
-      stc_watch(fixture()->readable_end, stc_readable, consume_watch, nullptr, nullptr);
+  fixture()->watcher = stc_watch(fixture()->readable_end, stc_readable, consume_watch, NULL, NULL);
   assert_that(fixture()->watcher, is_non_null);
   assert_that(send_byte(), is_equal_to(0));
   stc_run();
@@ -429,9 +429,8 @@ Ensure(watcher_runs_when_the_descriptor_is_readable) {
 Ensure(watcher_waits_until_the_descriptor_is_readable) {
   require_initialize();
   assert_that(open_pair(), is_equal_to(0));
-  assert_that(stc_submit(write_after_sleep, nullptr), is_non_null);
-  fixture()->watcher =
-      stc_watch(fixture()->readable_end, stc_readable, consume_watch, nullptr, nullptr);
+  assert_that(stc_submit(write_after_sleep, NULL), is_non_null);
+  fixture()->watcher = stc_watch(fixture()->readable_end, stc_readable, consume_watch, NULL, NULL);
   assert_that(fixture()->watcher, is_non_null);
   stc_run();
   const char *names[] = {"wrote", "watch"};
@@ -442,10 +441,9 @@ Ensure(watcher_waits_until_the_descriptor_is_readable) {
 Ensure(unwatch_before_readiness_does_not_run) {
   require_initialize();
   assert_that(open_pair(), is_equal_to(0));
-  fixture()->watcher =
-      stc_watch(fixture()->readable_end, stc_readable, note_watch, nullptr, nullptr);
+  fixture()->watcher = stc_watch(fixture()->readable_end, stc_readable, note_watch, NULL, NULL);
   assert_that(fixture()->watcher, is_non_null);
-  assert_that(stc_submit(unwatch_and_finish, nullptr), is_non_null);
+  assert_that(stc_submit(unwatch_and_finish, NULL), is_non_null);
   stc_run();
   const char *names[] = {"ran"};
   expect(names, 1);
@@ -455,11 +453,9 @@ Ensure(unwatch_before_readiness_does_not_run) {
 Ensure(a_second_watch_of_a_descriptor_fails) {
   require_initialize();
   assert_that(open_pair(), is_equal_to(0));
-  fixture()->watcher =
-      stc_watch(fixture()->readable_end, stc_readable, note_watch, nullptr, nullptr);
+  fixture()->watcher = stc_watch(fixture()->readable_end, stc_readable, note_watch, NULL, NULL);
   assert_that(fixture()->watcher, is_non_null);
-  assert_that(stc_watch(fixture()->readable_end, stc_readable, note_watch, nullptr, nullptr),
-              is_null);
+  assert_that(stc_watch(fixture()->readable_end, stc_readable, note_watch, NULL, NULL), is_null);
   stc_unwatch(fixture()->watcher);
   stc_run();
   assert_that(trace()->count, is_equal_to(0));
@@ -470,9 +466,8 @@ Ensure(a_readable_watcher_does_not_skip_a_coroutine) {
   require_initialize();
   fixture()->ticks = 0;
   assert_that(open_pair(), is_equal_to(0));
-  assert_that(stc_submit(tick, nullptr), is_non_null);
-  fixture()->watcher =
-      stc_watch(fixture()->readable_end, stc_readable, note_watch, nullptr, nullptr);
+  assert_that(stc_submit(tick, NULL), is_non_null);
+  fixture()->watcher = stc_watch(fixture()->readable_end, stc_readable, note_watch, NULL, NULL);
   assert_that(fixture()->watcher, is_non_null);
   assert_that(send_byte(), is_equal_to(0));
   stc_run();
@@ -532,9 +527,9 @@ Ensure(an_edge_watcher_runs_once_while_data_remains) {
   require_initialize();
   fixture()->ticks = 0;
   assert_that(open_pair(), is_equal_to(0));
-  assert_that(stc_submit(tick_past_edge, nullptr), is_non_null);
+  assert_that(stc_submit(tick_past_edge, NULL), is_non_null);
   fixture()->watcher =
-      stc_watch(fixture()->readable_end, stc_readable | stc_edge, note_watch, nullptr, nullptr);
+      stc_watch(fixture()->readable_end, stc_readable | stc_edge, note_watch, NULL, NULL);
   assert_that(fixture()->watcher, is_non_null);
   assert_that(send_byte(), is_equal_to(0));
   stc_run();
@@ -546,9 +541,9 @@ Ensure(an_edge_watcher_runs_once_while_data_remains) {
 Ensure(a_oneshot_watcher_runs_once) {
   require_initialize();
   assert_that(open_pair(), is_equal_to(0));
-  assert_that(stc_submit(yield_twice, nullptr), is_non_null);
+  assert_that(stc_submit(yield_twice, NULL), is_non_null);
   fixture()->watcher =
-      stc_watch(fixture()->readable_end, stc_readable | stc_once, note_once, nullptr, nullptr);
+      stc_watch(fixture()->readable_end, stc_readable | stc_once, note_once, NULL, NULL);
   assert_that(fixture()->watcher, is_non_null);
   assert_that(send_byte(), is_equal_to(0));
   stc_run();
@@ -560,9 +555,9 @@ Ensure(a_oneshot_watcher_runs_once) {
 Ensure(modify_changes_the_watcher_to_writable) {
   require_initialize();
   assert_that(open_pair(), is_equal_to(0));
-  assert_that(stc_submit(modify_to_writable, nullptr), is_non_null);
+  assert_that(stc_submit(modify_to_writable, NULL), is_non_null);
   fixture()->watcher =
-      stc_watch(fixture()->readable_end, stc_readable, remember_readiness, nullptr, nullptr);
+      stc_watch(fixture()->readable_end, stc_readable, remember_readiness, NULL, NULL);
   assert_that(fixture()->watcher, is_non_null);
   stc_run();
   const char *names[] = {"modified", "writable"};
@@ -574,7 +569,7 @@ Ensure(a_watcher_reports_read_and_write_together) {
   require_initialize();
   assert_that(open_pair(), is_equal_to(0));
   fixture()->watcher = stc_watch(fixture()->readable_end, stc_readable | stc_writable,
-                                 remember_readiness, nullptr, nullptr);
+                                 remember_readiness, NULL, NULL);
   assert_that(fixture()->watcher, is_non_null);
   assert_that(send_byte(), is_equal_to(0));
   stc_run();
@@ -599,7 +594,7 @@ Ensure(unwatch_runs_cleanup) {
   require_initialize();
   assert_that(open_pair(), is_equal_to(0));
   fixture()->watcher =
-      stc_watch(fixture()->readable_end, stc_readable, note_watch, remember_cleanup, nullptr);
+      stc_watch(fixture()->readable_end, stc_readable, note_watch, remember_cleanup, NULL);
   assert_that(fixture()->watcher, is_non_null);
   stc_unwatch(fixture()->watcher);
   stc_run();
@@ -611,8 +606,8 @@ Ensure(unwatch_runs_cleanup) {
 Ensure(cleanup_runs_after_the_event) {
   require_initialize();
   assert_that(open_pair(), is_equal_to(0));
-  fixture()->watcher = stc_watch(fixture()->readable_end, stc_readable, unwatch_from_event,
-                                 remember_cleanup, nullptr);
+  fixture()->watcher =
+      stc_watch(fixture()->readable_end, stc_readable, unwatch_from_event, remember_cleanup, NULL);
   assert_that(fixture()->watcher, is_non_null);
   assert_that(send_byte(), is_equal_to(0));
   stc_run();
@@ -639,7 +634,7 @@ Ensure(yield_read_returns_a_waiting_byte) {
   require_initialize();
   assert_that(open_pair(), is_equal_to(0));
   assert_that(send_byte(), is_equal_to(0));
-  assert_that(stc_submit(read_yielding, nullptr), is_non_null);
+  assert_that(stc_submit(read_yielding, NULL), is_non_null);
   stc_run();
   const char *names[] = {"read"};
   expect(names, 1);
@@ -649,8 +644,8 @@ Ensure(yield_read_returns_a_waiting_byte) {
 Ensure(yield_read_waits_for_the_byte) {
   require_initialize();
   assert_that(open_pair(), is_equal_to(0));
-  assert_that(stc_submit(read_yielding, nullptr), is_non_null);
-  assert_that(stc_submit(write_after_pause, nullptr), is_non_null);
+  assert_that(stc_submit(read_yielding, NULL), is_non_null);
+  assert_that(stc_submit(write_after_pause, NULL), is_non_null);
   stc_run();
   const char *names[] = {"wrote", "read"};
   expect(names, 2);
@@ -668,10 +663,9 @@ static void read_a_watched_descriptor(void *argument) {
 Ensure(yield_read_fails_while_a_watcher_owns_the_descriptor) {
   require_initialize();
   assert_that(open_pair(), is_equal_to(0));
-  fixture()->watcher =
-      stc_watch(fixture()->readable_end, stc_readable, note_watch, nullptr, nullptr);
+  fixture()->watcher = stc_watch(fixture()->readable_end, stc_readable, note_watch, NULL, NULL);
   assert_that(fixture()->watcher, is_non_null);
-  assert_that(stc_submit(read_a_watched_descriptor, nullptr), is_non_null);
+  assert_that(stc_submit(read_a_watched_descriptor, NULL), is_non_null);
   stc_run();
   const char *names[] = {"failed"};
   expect(names, 1);
@@ -819,7 +813,7 @@ Ensure(yield_poll_reports_the_readable_descriptor) {
   require_initialize();
   assert_that(open_pair(), is_equal_to(0));
   assert_that(send_byte(), is_equal_to(0));
-  assert_that(stc_submit(poll_the_pair, nullptr), is_non_null);
+  assert_that(stc_submit(poll_the_pair, NULL), is_non_null);
   stc_run();
   const char *names[] = {"ready"};
   expect(names, 1);
@@ -849,8 +843,8 @@ static void kill_parked_reader(void *argument) {
 Ensure(kill_of_a_parked_reader_does_not_resume) {
   require_initialize();
   assert_that(open_pair(), is_equal_to(0));
-  struct parked_read target = {nullptr};
-  target.coroutine = stc_submit(read_until_killed, nullptr);
+  struct parked_read target = {NULL};
+  target.coroutine = stc_submit(read_until_killed, NULL);
   assert_that(target.coroutine, is_non_null);
   assert_that(stc_submit(kill_parked_reader, &target), is_non_null);
   stc_run();
@@ -867,12 +861,12 @@ struct callback_kill {
 static void watcher_kills_sleeper(unsigned readiness, void *argument) {
   struct callback_kill *target = argument;
   (void)readiness;
-  struct stc_coroutine *pending = stc_submit(record_ran, nullptr);
+  struct stc_coroutine *pending = stc_submit(record_ran, NULL);
   assert_that(pending, is_non_null);
   stc_kill(pending);
   stc_kill(target->coroutine);
   struct stc_watcher *watcher = target->watcher;
-  target->watcher = nullptr;
+  target->watcher = NULL;
   stc_unwatch(watcher);
   remember("killed");
 }
@@ -881,11 +875,11 @@ Ensure(watcher_kills_a_sleeping_coroutine) {
   require_initialize();
   assert_that(open_pair(), is_equal_to(0));
   assert_that(send_byte(), is_equal_to(0));
-  struct callback_kill target = {nullptr, nullptr};
-  target.coroutine = stc_submit(sleep_until_killed, nullptr);
+  struct callback_kill target = {NULL, NULL};
+  target.coroutine = stc_submit(sleep_until_killed, NULL);
   assert_that(target.coroutine, is_non_null);
   target.watcher =
-      stc_watch(fixture()->readable_end, stc_readable, watcher_kills_sleeper, nullptr, &target);
+      stc_watch(fixture()->readable_end, stc_readable, watcher_kills_sleeper, NULL, &target);
   assert_that(target.watcher, is_non_null);
   stc_run();
   const char *names[] = {"before", "killed", "defer"};
@@ -925,8 +919,8 @@ static void stop_the_run(void *argument) {
 
 Ensure(stop_cancels_a_parked_sleep) {
   require_initialize();
-  assert_that(stc_submit(sleep_until_stopped, nullptr), is_non_null);
-  assert_that(stc_submit(stop_the_run, nullptr), is_non_null);
+  assert_that(stc_submit(sleep_until_stopped, NULL), is_non_null);
+  assert_that(stc_submit(stop_the_run, NULL), is_non_null);
   stc_run();
   const char *names[] = {"running", "stopping", "canceled"};
   expect(names, 3);
@@ -943,7 +937,7 @@ static void sleep_after_stop(void *argument) {
 
 Ensure(stop_rejects_a_new_sleep) {
   require_initialize();
-  assert_that(stc_submit(sleep_after_stop, nullptr), is_non_null);
+  assert_that(stc_submit(sleep_after_stop, NULL), is_non_null);
   stc_run();
   const char *names[] = {"canceled"};
   expect(names, 1);
@@ -959,7 +953,7 @@ static void stop_then_yield(void *argument) {
 
 Ensure(yield_still_switches_after_stop) {
   require_initialize();
-  assert_that(stc_submit(stop_then_yield, nullptr), is_non_null);
+  assert_that(stc_submit(stop_then_yield, NULL), is_non_null);
   assert_that(stc_submit(record_once, "other"), is_non_null);
   stc_run();
   const char *names[] = {"stopped", "other", "resumed"};
@@ -976,8 +970,8 @@ static void read_until_stopped(void *argument) {
 Ensure(stop_cancels_a_parked_read) {
   require_initialize();
   assert_that(open_pair(), is_equal_to(0));
-  assert_that(stc_submit(read_until_stopped, nullptr), is_non_null);
-  assert_that(stc_submit(stop_the_run, nullptr), is_non_null);
+  assert_that(stc_submit(read_until_stopped, NULL), is_non_null);
+  assert_that(stc_submit(stop_the_run, NULL), is_non_null);
   stc_run();
   const char *names[] = {"running", "stopping", "canceled"};
   expect(names, 3);
@@ -1002,9 +996,9 @@ Ensure(a_watcher_still_runs_after_stop) {
   assert_that(open_pair(), is_equal_to(0));
   assert_that(send_byte(), is_equal_to(0));
   fixture()->watcher =
-      stc_watch(fixture()->readable_end, stc_readable, watch_after_stop, nullptr, nullptr);
+      stc_watch(fixture()->readable_end, stc_readable, watch_after_stop, NULL, NULL);
   assert_that(fixture()->watcher, is_non_null);
-  assert_that(stc_submit(stop_without_waiting, nullptr), is_non_null);
+  assert_that(stc_submit(stop_without_waiting, NULL), is_non_null);
   stc_run();
   const char *names[] = {"stopped", "watch"};
   expect(names, 2);
@@ -1022,7 +1016,7 @@ static void remember_self(void *argument) {
 
 Ensure(self_is_the_running_coroutine) {
   require_initialize();
-  struct self_check check = {nullptr};
+  struct self_check check = {NULL};
   check.coroutine = stc_submit(remember_self, &check);
   assert_that(check.coroutine, is_non_null);
   stc_run();
@@ -1046,7 +1040,7 @@ Ensure(yield_read_for_returns_a_waiting_byte) {
   require_initialize();
   assert_that(open_pair(), is_equal_to(0));
   assert_that(send_byte(), is_equal_to(0));
-  assert_that(stc_submit(remember_read_for, nullptr), is_non_null);
+  assert_that(stc_submit(remember_read_for, NULL), is_non_null);
   stc_run();
   const char *names[] = {"read"};
   expect(names, 1);
@@ -1064,7 +1058,7 @@ static void read_until_timed_out(void *argument) {
 Ensure(yield_read_for_times_out) {
   require_initialize();
   assert_that(open_pair(), is_equal_to(0));
-  assert_that(stc_submit(read_until_timed_out, nullptr), is_non_null);
+  assert_that(stc_submit(read_until_timed_out, NULL), is_non_null);
   stc_run();
   const char *names[] = {"timed"};
   expect(names, 1);
@@ -1082,8 +1076,8 @@ static void read_within_the_deadline(void *argument) {
 Ensure(yield_read_for_waits_until_the_byte_arrives) {
   require_initialize();
   assert_that(open_pair(), is_equal_to(0));
-  assert_that(stc_submit(read_within_the_deadline, nullptr), is_non_null);
-  assert_that(stc_submit(write_after_pause, nullptr), is_non_null);
+  assert_that(stc_submit(read_within_the_deadline, NULL), is_non_null);
+  assert_that(stc_submit(write_after_pause, NULL), is_non_null);
   stc_run();
   const char *names[] = {"wrote", "read"};
   expect(names, 2);
@@ -1101,8 +1095,8 @@ static void read_until_stopped_for(void *argument) {
 Ensure(stop_cancels_a_timed_read) {
   require_initialize();
   assert_that(open_pair(), is_equal_to(0));
-  assert_that(stc_submit(read_until_stopped_for, nullptr), is_non_null);
-  assert_that(stc_submit(stop_the_run, nullptr), is_non_null);
+  assert_that(stc_submit(read_until_stopped_for, NULL), is_non_null);
+  assert_that(stc_submit(stop_the_run, NULL), is_non_null);
   stc_run();
   const char *names[] = {"running", "stopping", "canceled"};
   expect(names, 3);
@@ -1121,7 +1115,7 @@ static void poll_until_timed_out(void *argument) {
 Ensure(yield_poll_for_times_out) {
   require_initialize();
   assert_that(open_pair(), is_equal_to(0));
-  assert_that(stc_submit(poll_until_timed_out, nullptr), is_non_null);
+  assert_that(stc_submit(poll_until_timed_out, NULL), is_non_null);
   stc_run();
   const char *names[] = {"timed"};
   expect(names, 1);
@@ -1155,7 +1149,7 @@ static void write_without_waiting(void *argument) {
 Ensure(yield_write_for_returns_when_the_socket_is_writable) {
   require_initialize();
   assert_that(open_pair(), is_equal_to(0));
-  assert_that(stc_submit(write_without_waiting, nullptr), is_non_null);
+  assert_that(stc_submit(write_without_waiting, NULL), is_non_null);
   stc_run();
   const char *names[] = {"wrote"};
   expect(names, 1);
@@ -1175,7 +1169,7 @@ Ensure(yield_poll_for_returns_a_waiting_descriptor) {
   require_initialize();
   assert_that(open_pair(), is_equal_to(0));
   assert_that(send_byte(), is_equal_to(0));
-  assert_that(stc_submit(poll_without_waiting, nullptr), is_non_null);
+  assert_that(stc_submit(poll_without_waiting, NULL), is_non_null);
   stc_run();
   const char *names[] = {"ready"};
   expect(names, 1);
@@ -1198,7 +1192,7 @@ static void join_worker(void *argument) {
 
 Ensure(join_waits_until_the_coroutine_finishes) {
   require_initialize();
-  struct stc_coroutine *worker = stc_submit(yield_then_finish, nullptr);
+  struct stc_coroutine *worker = stc_submit(yield_then_finish, NULL);
   assert_that(worker, is_non_null);
   assert_that(stc_submit(join_worker, worker), is_non_null);
   stc_run();
@@ -1217,7 +1211,7 @@ static void submit_then_join(void *argument) {
 
 Ensure(join_waits_for_a_queued_coroutine) {
   require_initialize();
-  assert_that(stc_submit(submit_then_join, nullptr), is_non_null);
+  assert_that(stc_submit(submit_then_join, NULL), is_non_null);
   stc_run();
   const char *names[] = {"waiting", "done", "joined"};
   expect(names, 3);
@@ -1238,7 +1232,7 @@ static void join_named(void *argument) {
 
 Ensure(join_wakes_every_waiter) {
   require_initialize();
-  struct stc_coroutine *worker = stc_submit(yield_then_finish, nullptr);
+  struct stc_coroutine *worker = stc_submit(yield_then_finish, NULL);
   assert_that(worker, is_non_null);
   struct join_request first = {worker, "first", "first-joined"};
   struct join_request second = {worker, "second", "second-joined"};
@@ -1265,8 +1259,8 @@ static void kill_joined(void *argument) {
 
 Ensure(kill_wakes_a_joiner) {
   require_initialize();
-  struct target target = {nullptr};
-  target.coroutine = stc_submit(yield_for_kill, nullptr);
+  struct target target = {NULL};
+  target.coroutine = stc_submit(yield_for_kill, NULL);
   assert_that(target.coroutine, is_non_null);
   assert_that(stc_submit(join_worker, target.coroutine), is_non_null);
   assert_that(stc_submit(kill_joined, &target), is_non_null);
@@ -1286,7 +1280,7 @@ static void watcher_kills_joined(unsigned readiness, void *argument) {
   struct callback_kill *target = argument;
   (void)readiness;
   struct stc_watcher *watcher = target->watcher;
-  target->watcher = nullptr;
+  target->watcher = NULL;
   stc_kill(target->coroutine);
   stc_unwatch(watcher);
   remember("killed");
@@ -1296,12 +1290,12 @@ Ensure(watcher_kills_a_joined_sleeper) {
   require_initialize();
   assert_that(open_pair(), is_equal_to(0));
   assert_that(send_byte(), is_equal_to(0));
-  struct callback_kill target = {nullptr, nullptr};
-  target.coroutine = stc_submit(sleep_until_killed, nullptr);
+  struct callback_kill target = {NULL, NULL};
+  target.coroutine = stc_submit(sleep_until_killed, NULL);
   assert_that(target.coroutine, is_non_null);
   assert_that(stc_submit(join_the_sleeper, &target), is_non_null);
   target.watcher =
-      stc_watch(fixture()->readable_end, stc_readable, watcher_kills_joined, nullptr, &target);
+      stc_watch(fixture()->readable_end, stc_readable, watcher_kills_joined, NULL, &target);
   assert_that(target.watcher, is_non_null);
   stc_run();
   const char *names[] = {"before", "waiting", "killed", "defer", "joined"};
@@ -1322,7 +1316,7 @@ static void kill_after_yield(void *argument) {
 
 static void submit_join_and_wait(void *argument) {
   struct joined_worker *joined = argument;
-  joined->worker = stc_submit(record_ran, nullptr);
+  joined->worker = stc_submit(record_ran, NULL);
   assert_that(joined->worker, is_non_null);
   remember("waiting");
   stc_join(joined->worker);
@@ -1331,7 +1325,7 @@ static void submit_join_and_wait(void *argument) {
 
 Ensure(kill_before_start_wakes_a_joiner) {
   require_initialize();
-  struct joined_worker joined = {nullptr};
+  struct joined_worker joined = {NULL};
   assert_that(stc_submit(kill_after_yield, &joined), is_non_null);
   assert_that(stc_submit(submit_join_and_wait, &joined), is_non_null);
   stc_run();
@@ -1355,10 +1349,10 @@ static void remember_stop(void *argument) {
 
 Ensure(stop_leaves_a_join_until_the_coroutine_finishes) {
   require_initialize();
-  struct stc_coroutine *worker = stc_submit(sleep_until_canceled, nullptr);
+  struct stc_coroutine *worker = stc_submit(sleep_until_canceled, NULL);
   assert_that(worker, is_non_null);
   assert_that(stc_submit(join_worker, worker), is_non_null);
-  assert_that(stc_submit(remember_stop, nullptr), is_non_null);
+  assert_that(stc_submit(remember_stop, NULL), is_non_null);
   stc_run();
   const char *names[] = {"working", "waiting", "stopping", "canceled", "joined"};
   expect(names, (int)(sizeof(names) / sizeof(names[0])));
@@ -1386,7 +1380,7 @@ static void push_words(void *argument) {
 static void pull_words(void *argument) {
   struct stc_queue *queue = argument;
   for (int index = 0; index < word_count; index++) {
-    void *value = nullptr;
+    void *value = NULL;
     assert_that(stc_pull(queue, &value), is_equal_to(0));
     assert_that(value, is_equal_to_string(words[index]));
   }
@@ -1407,7 +1401,7 @@ Ensure(pushes_keep_order) {
 
 static void pull_one(void *argument) {
   struct stc_queue *queue = argument;
-  void *value = nullptr;
+  void *value = NULL;
   remember("pulling");
   assert_that(stc_pull(queue, &value), is_equal_to(0));
   remember(value);
@@ -1442,7 +1436,7 @@ static void push_two_with_limit(void *argument) {
 
 static void pull_two(void *argument) {
   struct stc_queue *queue = argument;
-  void *value = nullptr;
+  void *value = NULL;
   assert_that(stc_pull(queue, &value), is_equal_to(0));
   remember(value);
   assert_that(stc_pull(queue, &value), is_equal_to(0));
@@ -1471,7 +1465,7 @@ static void push_directly(void *argument) {
 
 static void pull_directly(void *argument) {
   struct stc_queue *queue = argument;
-  void *value = nullptr;
+  void *value = NULL;
   remember("pulling");
   assert_that(stc_pull(queue, &value), is_equal_to(0));
   remember(value);
@@ -1498,7 +1492,7 @@ static void push_and_close(void *argument) {
 
 static void pull_until_closed(void *argument) {
   struct stc_queue *queue = argument;
-  void *value = nullptr;
+  void *value = NULL;
   assert_that(stc_pull(queue, &value), is_equal_to(0));
   remember(value);
   remember(was_closed(stc_pull(queue, &value)) != 0 ? "ended" : "open");
@@ -1518,7 +1512,7 @@ Ensure(close_returns_stored_values_then_ends) {
 
 static void pull_until_stopped(void *argument) {
   struct stc_queue *queue = argument;
-  void *value = nullptr;
+  void *value = NULL;
   remember("pulling");
   remember(was_canceled(stc_pull(queue, &value)) != 0 ? "canceled" : "pulled");
 }
@@ -1528,7 +1522,7 @@ Ensure(stop_cancels_a_parked_pull) {
   struct stc_queue *queue = stc_queue();
   assert_that(queue, is_non_null);
   assert_that(stc_submit(pull_until_stopped, queue), is_non_null);
-  assert_that(stc_submit(remember_stop, nullptr), is_non_null);
+  assert_that(stc_submit(remember_stop, NULL), is_non_null);
   stc_run();
   const char *names[] = {"pulling", "stopping", "canceled"};
   expect(names, 3);
@@ -1542,7 +1536,7 @@ static void push_kept(void *argument) {
 
 static void pull_kept_then_stop(void *argument) {
   struct stc_queue *queue = argument;
-  void *value = nullptr;
+  void *value = NULL;
   assert_that(stc_pull(queue, &value), is_equal_to(0));
   remember(value);
   remember(was_canceled(stc_pull(queue, &value)) != 0 ? "canceled" : "pulled");
@@ -1554,7 +1548,7 @@ Ensure(stop_leaves_a_stored_value) {
   assert_that(queue, is_non_null);
   assert_that(stc_submit(push_kept, queue), is_non_null);
   assert_that(stc_submit(pull_kept_then_stop, queue), is_non_null);
-  assert_that(stc_submit(remember_stop, nullptr), is_non_null);
+  assert_that(stc_submit(remember_stop, NULL), is_non_null);
   stc_run();
   const char *names[] = {"kept", "stopping", "canceled"};
   expect(names, 3);
@@ -1576,7 +1570,7 @@ static void remove_the_limit(void *argument) {
 
 static void pull_later(void *argument) {
   struct stc_queue *queue = argument;
-  void *value = nullptr;
+  void *value = NULL;
   assert_that(stc_pull(queue, &value), is_equal_to(0));
   remember(value);
 }
@@ -1601,14 +1595,14 @@ static void finish_soon(void *argument) {
 
 static void submit_and_join_for(void *argument) {
   (void)argument;
-  struct stc_coroutine *worker = stc_submit(finish_soon, nullptr);
+  struct stc_coroutine *worker = stc_submit(finish_soon, NULL);
   assert_that(worker, is_non_null);
   remember(stc_join_for(worker, milliseconds(deadline_milliseconds)) == 0 ? "joined" : "timed");
 }
 
 Ensure(join_for_waits_until_the_coroutine_finishes) {
   require_initialize();
-  assert_that(stc_submit(submit_and_join_for, nullptr), is_non_null);
+  assert_that(stc_submit(submit_and_join_for, NULL), is_non_null);
   stc_run();
   const char *names[] = {"work", "joined"};
   expect(names, 2);
@@ -1629,7 +1623,7 @@ static void join_briefly(void *argument) {
 
 Ensure(join_for_times_out) {
   require_initialize();
-  struct stc_coroutine *worker = stc_submit(sleep_while_joined, nullptr);
+  struct stc_coroutine *worker = stc_submit(sleep_while_joined, NULL);
   assert_that(worker, is_non_null);
   assert_that(stc_submit(join_briefly, worker), is_non_null);
   stc_run();
@@ -1639,14 +1633,14 @@ Ensure(join_for_times_out) {
 
 static void submit_and_join_immediately(void *argument) {
   (void)argument;
-  struct stc_coroutine *worker = stc_submit(finish_soon, nullptr);
+  struct stc_coroutine *worker = stc_submit(finish_soon, NULL);
   assert_that(worker, is_non_null);
   remember(stc_join_for(worker, milliseconds(0)) == 0 ? "joined" : "timed");
 }
 
 Ensure(join_for_zero_lets_a_queued_coroutine_finish) {
   require_initialize();
-  assert_that(stc_submit(submit_and_join_immediately, nullptr), is_non_null);
+  assert_that(stc_submit(submit_and_join_immediately, NULL), is_non_null);
   stc_run();
   const char *names[] = {"work", "joined"};
   expect(names, 2);
@@ -1667,10 +1661,10 @@ static void join_until_stopped(void *argument) {
 
 Ensure(stop_cancels_a_timed_join) {
   require_initialize();
-  struct stc_coroutine *worker = stc_submit(sleep_until_the_join_stops, nullptr);
+  struct stc_coroutine *worker = stc_submit(sleep_until_the_join_stops, NULL);
   assert_that(worker, is_non_null);
   assert_that(stc_submit(join_until_stopped, worker), is_non_null);
-  assert_that(stc_submit(remember_stop, nullptr), is_non_null);
+  assert_that(stc_submit(remember_stop, NULL), is_non_null);
   stc_run();
   const char *names[] = {"working", "joining", "stopping", "canceled"};
   expect(names, 4);
@@ -1702,7 +1696,7 @@ static void push_kept_value(void *argument) {
 
 static void pull_kept_immediately(void *argument) {
   struct stc_queue *queue = argument;
-  void *value = nullptr;
+  void *value = NULL;
   assert_that(stc_pull_for(queue, &value, milliseconds(0)), is_equal_to(0));
   remember(value);
 }
@@ -1728,7 +1722,7 @@ static void push_after_a_pause(void *argument) {
 
 static void pull_within_the_deadline(void *argument) {
   struct stc_queue *queue = argument;
-  void *value = nullptr;
+  void *value = NULL;
   if (stc_pull_for(queue, &value, milliseconds(deadline_milliseconds)) == 0) {
     remember(value);
     return;
@@ -1750,7 +1744,7 @@ Ensure(pull_for_waits_until_the_value_arrives) {
 
 static void pull_for_a_while(void *argument) {
   struct stc_queue *queue = argument;
-  void *value = nullptr;
+  void *value = NULL;
   remember("pulling");
   remember(was_canceled(stc_pull_for(queue, &value, milliseconds(deadline_milliseconds))) != 0
                ? "canceled"
@@ -1762,7 +1756,7 @@ Ensure(stop_cancels_a_timed_pull) {
   struct stc_queue *queue = stc_queue();
   assert_that(queue, is_non_null);
   assert_that(stc_submit(pull_for_a_while, queue), is_non_null);
-  assert_that(stc_submit(remember_stop, nullptr), is_non_null);
+  assert_that(stc_submit(remember_stop, NULL), is_non_null);
   stc_run();
   const char *names[] = {"pulling", "stopping", "canceled"};
   expect(names, 3);
@@ -1785,11 +1779,11 @@ static void ensure_system_root(void) {
 }
 #endif
 
-int main() {
+int main(void) {
 #ifdef _WIN32
   ensure_system_root();
 #endif
-  auto suite = create_test_suite();
+  TestSuite *suite = create_test_suite();
   add_test(suite, initialize_returns_success);
   add_test(suite, run_with_no_coroutines);
   add_test(suite, locals_survive_a_yield);
@@ -1857,7 +1851,7 @@ int main() {
   add_test(suite, pull_for_returns_a_stored_value);
   add_test(suite, pull_for_waits_until_the_value_arrives);
   add_test(suite, stop_cancels_a_timed_pull);
-  auto reporter = create_text_reporter();
+  TestReporter *reporter = create_text_reporter();
   int result = run_test_suite(suite, reporter);
   destroy_test_suite(suite);
   destroy_reporter(reporter);

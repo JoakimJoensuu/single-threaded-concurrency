@@ -36,7 +36,7 @@ struct watch_request {
 
 #ifdef _WIN32
 struct switch_context {
-  alignas(16) CONTEXT registers;
+  _Alignas(16) CONTEXT registers;
   volatile bool captured;
 };
 
@@ -69,11 +69,11 @@ struct platform_state {
 
 #ifndef _WIN32
 void swap_stacks(void **origin, void **target);
-void *prepare_entry(void *stack_top, void (*entry)());
+void *prepare_entry(void *stack_top, void (*entry)(void));
 #endif
 
 int open_platform(struct platform_state *platform);
-uint64_t monotonic_now();
+uint64_t monotonic_now(void);
 int arm_timer(struct platform_state *platform, uint64_t deadline);
 void disarm_timer(struct platform_state *platform);
 void clear_timer(struct platform_state *platform);
@@ -84,20 +84,20 @@ void modify_watch(struct platform_state *platform, const struct watch_request *r
 void silence_watch(struct platform_state *platform, intptr_t descriptor);
 void remove_watch(struct platform_state *platform, intptr_t descriptor);
 int enable_nonblocking(intptr_t descriptor);
-bool transfer_blocked();
+bool transfer_blocked(void);
 intptr_t transfer_read(intptr_t descriptor, void *buffer, size_t length);
 intptr_t transfer_write(intptr_t descriptor, const void *buffer, size_t length);
 intptr_t transfer_accept(intptr_t descriptor);
 int transfer_connect(intptr_t descriptor, const void *address, size_t length);
 int transfer_connected(intptr_t descriptor);
 
-size_t page_size();
+size_t page_size(void);
 void *create_stack(size_t mapping_size);
 void release_stack(void *mapping, size_t mapping_size);
 int read_stack_limit(size_t *limit);
 int read_scheduler_stack(void **low, size_t *size);
 
-void prepare_context(struct switch_context *context, void *stack_top, void (*entry)());
+void prepare_context(struct switch_context *context, void *stack_top, void (*entry)(void));
 void swap_context(struct switch_context *origin, struct switch_context *target, void *stack,
                   size_t stack_size);
 

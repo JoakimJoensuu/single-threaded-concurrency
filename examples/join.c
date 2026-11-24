@@ -22,13 +22,13 @@ static void wait_for_step(void *argument) {
   example->joined = 1;
 }
 
-int main() {
-  struct join_example example = {nullptr, 0};
+int main(void) {
+  struct join_example example = {NULL, 0};
   if (stc_initialize() != 0) {
     return 1;
   }
-  example.coroutine = stc_submit(step_once, nullptr);
-  if (example.coroutine == nullptr || stc_submit(wait_for_step, &example) == nullptr) {
+  example.coroutine = stc_submit(step_once, NULL);
+  if (example.coroutine == NULL || stc_submit(wait_for_step, &example) == NULL) {
     return 1;
   }
   stc_run();
