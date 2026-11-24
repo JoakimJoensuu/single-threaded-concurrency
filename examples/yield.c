@@ -12,14 +12,14 @@ static void print_steps(void *argument) {
   }
 }
 
-int main() {
+int main(void) {
   if (stc_initialize() != 0) {
     return 1;
   }
-  if (stc_submit(print_steps, "one") == nullptr) {
+  if (stc_submit(print_steps, "one") == NULL) {
     return 1;
   }
-  if (stc_submit(print_steps, "two") == nullptr) {
+  if (stc_submit(print_steps, "two") == NULL) {
     return 1;
   }
   stc_run();

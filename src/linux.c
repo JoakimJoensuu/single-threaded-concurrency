@@ -21,11 +21,11 @@
 #include <time.h>
 #include <unistd.h>
 
-enum : size_t { default_stack_size = 2 * 1024 * 1024 };
+enum { default_stack_size = 2 * 1024 * 1024 };
 enum { map_line_length = 256, hexadecimal = 16 };
 
 static void *address_from(uintptr_t value) {
-  void *address = nullptr;
+  void *address = NULL;
   memcpy((void *)&address, (const void *)&value, sizeof address);
   return address;
 }
@@ -55,7 +55,7 @@ static int collect_ready(struct platform_state *platform, struct watch_event *re
     }
     for (int index = 0; index < count; index++) {
       struct wait_source *source = events[index].data.ptr;
-      if (source == nullptr) {
+      if (source == NULL) {
         unreachable();
       }
       ready[index].source = source;
@@ -65,7 +65,7 @@ static int collect_ready(struct platform_state *platform, struct watch_event *re
   }
 }
 
-size_t page_size() {
+size_t page_size(void) {
   long value = sysconf(_SC_PAGESIZE);
   if (value <= 0) {
     return 0;
@@ -82,16 +82,16 @@ void release_stack(void *mapping, size_t mapping_size) {
 void *create_stack(size_t mapping_size) {
   size_t page = page_size();
   if (page == 0 || mapping_size < page) {
-    return nullptr;
+    return NULL;
   }
   void *mapping =
-      mmap(nullptr, mapping_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      mmap(NULL, mapping_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (mapping == MAP_FAILED) {
-    return nullptr;
+    return NULL;
   }
   if (mprotect(mapping, page, PROT_NONE) != 0) {
     release_stack(mapping, mapping_size);
-    return nullptr;
+    return NULL;
   }
   return mapping;
 }
@@ -102,7 +102,7 @@ int read_stack_limit(size_t *limit) {
     return -1;
   }
   if (bounds.rlim_cur == RLIM_INFINITY) {
-    *limit = default_stack_size;
+    *limit = (size_t)default_stack_size;
     return 0;
   }
   *limit = bounds.rlim_cur;
@@ -111,15 +111,15 @@ int read_stack_limit(size_t *limit) {
 
 int read_scheduler_stack(void **low, size_t *size) {
   FILE *maps = fopen("/proc/self/maps", "re");
-  if (maps == nullptr) {
+  if (maps == NULL) {
     return -1;
   }
 
   bool found = false;
   char line[map_line_length];
-  while (fgets(line, map_line_length, maps) != nullptr) {
+  while (fgets(line, map_line_length, maps) != NULL) {
     errno = 0;
-    char *end = nullptr;
+    char *end = NULL;
     unsigned long start = strtoul(line, &end, hexadecimal);
     if (end == line || *end != '-' || errno != 0) {
       continue;
@@ -151,7 +151,7 @@ int read_scheduler_stack(void **low, size_t *size) {
   return 0;
 }
 
-void prepare_context(struct switch_context *context, void *stack_top, void (*entry)()) {
+void prepare_context(struct switch_context *context, void *stack_top, void (*entry)(void)) {
   context->stack_pointer = prepare_entry(stack_top, entry);
 }
 
@@ -162,7 +162,7 @@ void swap_context(struct switch_context *origin, struct switch_context *target, 
   swap_stacks(&origin->stack_pointer, &target->stack_pointer);
 }
 
-uint64_t monotonic_now() {
+uint64_t monotonic_now(void) {
   struct timespec time;
   if (clock_gettime(CLOCK_MONOTONIC, &time) != 0) {
     unreachable();
@@ -191,7 +191,7 @@ int arm_timer(struct platform_state *platform, uint64_t deadline) {
   struct itimerspec specification = {0};
   specification.it_value.tv_sec = (time_t)(deadline / nanoseconds_per_second);
   specification.it_value.tv_nsec = (long)(deadline % nanoseconds_per_second);
-  if (timerfd_settime(platform->timer_fd, TFD_TIMER_ABSTIME, &specification, nullptr) != 0) {
+  if (timerfd_settime(platform->timer_fd, TFD_TIMER_ABSTIME, &specification, NULL) != 0) {
     return -1;
   }
   platform->timer_armed = true;
@@ -203,7 +203,7 @@ void disarm_timer(struct platform_state *platform) {
     return;
   }
   struct itimerspec specification = {0};
-  if (timerfd_settime(platform->timer_fd, 0, &specification, nullptr) != 0) {
+  if (timerfd_settime(platform->timer_fd, 0, &specification, NULL) != 0) {
     unreachable();
   }
   platform->timer_armed = false;
@@ -313,7 +313,7 @@ static int control_watch(struct platform_state *platform, int operation,
 }
 
 int add_watch(struct platform_state *platform, const struct watch_request *request) {
-  if (request == nullptr || request->source == nullptr) {
+  if (request == NULL || request->source == NULL) {
     return -1;
   }
   int watched = descriptor_of(request->descriptor);
@@ -324,7 +324,7 @@ int add_watch(struct platform_state *platform, const struct watch_request *reque
 }
 
 void modify_watch(struct platform_state *platform, const struct watch_request *request) {
-  if (request == nullptr || request->source == nullptr) {
+  if (request == NULL || request->source == NULL) {
     unreachable();
   }
   int watched = descriptor_of(request->descriptor);
@@ -385,7 +385,7 @@ int enable_nonblocking(intptr_t descriptor) {
   return fcntl(watched, F_SETFL, (int)(flags | nonblocking)) == -1 ? -1 : 0;
 }
 
-bool transfer_blocked() {
+bool transfer_blocked(void) {
   return errno == EAGAIN || errno == EWOULDBLOCK;
 }
 
@@ -434,7 +434,7 @@ intptr_t transfer_accept(intptr_t descriptor) {
     return -1;
   }
   for (;;) {
-    int accepted = accept4(watched, nullptr, nullptr, SOCK_CLOEXEC);
+    int accepted = accept4(watched, NULL, NULL, SOCK_CLOEXEC);
     if (accepted >= 0) {
       return accepted;
     }
@@ -446,7 +446,7 @@ intptr_t transfer_accept(intptr_t descriptor) {
 
 int transfer_connect(intptr_t descriptor, const void *address, size_t length) {
   int watched = descriptor_of(descriptor);
-  if (watched < 0 || address == nullptr || length == 0 || length > INT_MAX) {
+  if (watched < 0 || address == NULL || length == 0 || length > INT_MAX) {
     errno = EINVAL;
     return -1;
   }

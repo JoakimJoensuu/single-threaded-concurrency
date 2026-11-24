@@ -23,13 +23,12 @@ static void request_stop(void *argument) {
   stc_stop();
 }
 
-int main() {
+int main(void) {
   int canceled = 0;
   if (stc_initialize() != 0) {
     return 1;
   }
-  if (stc_submit(wait_for_stop, &canceled) == nullptr ||
-      stc_submit(request_stop, nullptr) == nullptr) {
+  if (stc_submit(wait_for_stop, &canceled) == NULL || stc_submit(request_stop, NULL) == NULL) {
     return 1;
   }
   stc_run();

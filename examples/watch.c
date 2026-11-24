@@ -68,7 +68,7 @@ static int open_pair(intptr_t ends[2]) {
     closesocket(listener);
     return -1;
   }
-  SOCKET server = accept(listener, nullptr, nullptr);
+  SOCKET server = accept(listener, NULL, NULL);
   closesocket(listener);
   if (server == INVALID_SOCKET) {
     closesocket(client);
@@ -100,15 +100,15 @@ static void print_ready(unsigned readiness, void *argument) {
   stc_unwatch(pipe->watcher);
 }
 
-int main() {
+int main(void) {
   intptr_t ends[2];
   struct watched_pipe pipe;
   if (stc_initialize() != 0 || open_pair(ends) != 0) {
     return 1;
   }
   pipe.reader = ends[0];
-  pipe.watcher = stc_watch(pipe.reader, stc_readable, print_ready, nullptr, &pipe);
-  if (pipe.watcher == nullptr || send_byte(ends[1]) != 0) {
+  pipe.watcher = stc_watch(pipe.reader, stc_readable, print_ready, NULL, &pipe);
+  if (pipe.watcher == NULL || send_byte(ends[1]) != 0) {
     return 1;
   }
   stc_run();

@@ -25,8 +25,8 @@ elseif(NOT WIN32)
   target_compile_definitions(test_coroutine PRIVATE _POSIX_C_SOURCE=200809L)
 endif()
 if(WIN32)
-  # The language check does not match this executable, so clang-cl still
-  # compiles coroutine.c as C17. The target's only source is that C file.
-  target_compile_options(test_coroutine PRIVATE "SHELL:/clang:-std=c23")
+  # The language check does not match this executable, so clang-cl does not
+  # apply CMAKE_C_STANDARD. The target's only source is that C file.
+  target_compile_options(test_coroutine PRIVATE "SHELL:/clang:-std=c17")
 endif()
 add_test(NAME coroutine_tests COMMAND test_coroutine)

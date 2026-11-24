@@ -88,7 +88,7 @@ struct victim {
   uint64_t bound;
 };
 
-static uint64_t clock_nanoseconds() {
+static uint64_t clock_nanoseconds(void) {
 #ifdef _WIN32
   LARGE_INTEGER counter;
   LARGE_INTEGER frequency;
@@ -116,7 +116,7 @@ static void close_descriptor(intptr_t descriptor) {
 #endif
 }
 
-static intptr_t open_socket() {
+static intptr_t open_socket(void) {
 #ifdef _WIN32
   SOCKET descriptor = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
   if (descriptor == INVALID_SOCKET) {
@@ -213,7 +213,7 @@ static int open_pair(intptr_t ends[2]) {
     closesocket(listener);
     return -1;
   }
-  SOCKET server = accept(listener, nullptr, nullptr);
+  SOCKET server = accept(listener, NULL, NULL);
   closesocket(listener);
   if (server == INVALID_SOCKET) {
     closesocket(client);
@@ -291,7 +291,7 @@ static void echo_connections(void *argument) {
       break;
     }
     int timed = index % 2;
-    void *value = nullptr;
+    void *value = NULL;
     int pulled = timed != 0 ? stc_pull_for(profile->pending, &value, profile->bound)
                             : stc_pull(profile->pending, &value);
     if (pulled != 0) {
@@ -324,7 +324,7 @@ static void request_echoes(void *argument) {
     if (profile->failed != 0 || stc_stopping() != 0) {
       break;
     }
-    if (stc_self() == nullptr) {
+    if (stc_self() == NULL) {
       fail(profile);
       break;
     }
@@ -416,7 +416,7 @@ struct side_wait {
 
 static void take_side(void *argument) {
   struct side_wait *wait = argument;
-  void *value = nullptr;
+  void *value = NULL;
   if (stc_pull_for(wait->queue, &value, wait->profile->bound) == 0 && value == wait->profile) {
     wait->profile->handed = 1;
   }
@@ -442,17 +442,17 @@ static int send_signal(struct profile *profile) {
 }
 
 static void release_background(struct profile *profile) {
-  if (profile->watcher != nullptr) {
+  if (profile->watcher != NULL) {
     stc_unwatch(profile->watcher);
-    profile->watcher = nullptr;
+    profile->watcher = NULL;
   }
 }
 
 static int hand_off(struct profile *profile, struct stc_queue *side) {
-  void *value = nullptr;
+  void *value = NULL;
   struct side_wait wait = {side, profile};
   stc_limit(side, 0);
-  if (stc_submit(take_side, &wait) == nullptr || stc_push_for(side, profile, profile->bound) != 0 ||
+  if (stc_submit(take_side, &wait) == NULL || stc_push_for(side, profile, profile->bound) != 0 ||
       profile->handed == 0) {
     return -1;
   }
@@ -465,7 +465,7 @@ static int hand_off(struct profile *profile, struct stc_queue *side) {
 }
 
 static int expect_timeouts(struct profile *profile, struct stc_queue *empty) {
-  void *value = nullptr;
+  void *value = NULL;
   char byte = 0;
   if (stc_pull_for(empty, &value, 0) != -1 || errno != ETIMEDOUT) {
     return -1;
@@ -522,7 +522,7 @@ static void pending_runs(void *argument) {
 
 static void kill_marked(struct crossings *crossings) {
   struct stc_coroutine *pending = stc_submit(pending_runs, crossings);
-  if (pending == nullptr) {
+  if (pending == NULL) {
     crossings->pending_ran = -1;
   } else {
     stc_kill(pending);
@@ -534,7 +534,7 @@ static void watcher_kills(unsigned readiness, void *argument) {
   struct crossings *crossings = argument;
   (void)readiness;
   struct stc_watcher *watcher = crossings->killer;
-  crossings->killer = nullptr;
+  crossings->killer = NULL;
   kill_marked(crossings);
   stc_unwatch(watcher);
 }
@@ -544,7 +544,7 @@ static int wait_until_asleep(struct crossings *crossings) {
     stc_yield();
   }
   if (crossings->ready != 1) {
-    crossings->sleeping = nullptr;
+    crossings->sleeping = NULL;
     return -1;
   }
   return 0;
@@ -556,7 +556,7 @@ static int wait_until_deferred(struct crossings *crossings) {
   }
   int failed = crossings->deferred == 0 || crossings->pending_ran != 0;
   if (crossings->deferred != 0 || crossings->ready != 1) {
-    crossings->sleeping = nullptr;
+    crossings->sleeping = NULL;
   }
   if (failed != 0) {
     return -1;
@@ -570,12 +570,12 @@ static int wait_until_deferred(struct crossings *crossings) {
 
 static int cross_watcher_kills(struct crossings *crossings) {
   crossings->sleeping = stc_submit(sleep_marked, crossings);
-  if (crossings->sleeping == nullptr || wait_until_asleep(crossings) != 0) {
+  if (crossings->sleeping == NULL || wait_until_asleep(crossings) != 0) {
     return -1;
   }
   crossings->killer =
-      stc_watch(crossings->left_reader, stc_readable, watcher_kills, nullptr, crossings);
-  if (crossings->killer == nullptr || send_one(crossings->left_writer) != 0) {
+      stc_watch(crossings->left_reader, stc_readable, watcher_kills, NULL, crossings);
+  if (crossings->killer == NULL || send_one(crossings->left_writer) != 0) {
     return -1;
   }
   return wait_until_deferred(crossings);
@@ -592,12 +592,12 @@ static void drop_pair(unsigned readiness, void *argument) {
   crossings->pair_ran++;
   struct stc_watcher *left = crossings->left;
   struct stc_watcher *right = crossings->right;
-  crossings->left = nullptr;
-  crossings->right = nullptr;
-  if (left != nullptr) {
+  crossings->left = NULL;
+  crossings->right = NULL;
+  if (left != NULL) {
     stc_unwatch(left);
   }
-  if (right != nullptr) {
+  if (right != NULL) {
     stc_unwatch(right);
   }
 }
@@ -607,7 +607,7 @@ static int cross_watchers_drop(struct crossings *crossings) {
       stc_watch(crossings->left_reader, stc_readable, drop_pair, note_pair, crossings);
   crossings->right =
       stc_watch(crossings->right_reader, stc_readable, drop_pair, note_pair, crossings);
-  if (crossings->left == nullptr || crossings->right == nullptr ||
+  if (crossings->left == NULL || crossings->right == NULL ||
       send_one(crossings->right_writer) != 0) {
     return -1;
   }
@@ -622,21 +622,21 @@ static int cross_watchers_drop(struct crossings *crossings) {
 }
 
 static void release_crossings(struct crossings *crossings) {
-  if (crossings->killer != nullptr) {
+  if (crossings->killer != NULL) {
     stc_unwatch(crossings->killer);
-    crossings->killer = nullptr;
+    crossings->killer = NULL;
   }
-  if (crossings->left != nullptr) {
+  if (crossings->left != NULL) {
     stc_unwatch(crossings->left);
-    crossings->left = nullptr;
+    crossings->left = NULL;
   }
-  if (crossings->right != nullptr) {
+  if (crossings->right != NULL) {
     stc_unwatch(crossings->right);
-    crossings->right = nullptr;
+    crossings->right = NULL;
   }
-  if (crossings->ready == 1 && crossings->sleeping != nullptr) {
+  if (crossings->ready == 1 && crossings->sleeping != NULL) {
     stc_kill(crossings->sleeping);
-    crossings->sleeping = nullptr;
+    crossings->sleeping = NULL;
   }
   close_descriptor(crossings->left_reader);
   close_descriptor(crossings->left_writer);
@@ -686,8 +686,8 @@ static int finish_exercise(struct profile *profile, struct stc_queue *side,
   }
   stc_discard(empty);
   stc_discard(side);
-  profile->side = nullptr;
-  if (stc_submit(sleep_until_stopped, profile) == nullptr) {
+  profile->side = NULL;
+  if (stc_submit(sleep_until_stopped, profile) == NULL) {
     return -1;
   }
   stc_yield();
@@ -703,16 +703,16 @@ static int exercise_remaining(struct profile *profile) {
   struct stc_queue *empty = stc_queue();
   struct sockaddr_in ignored = {0};
   size_t ignored_length = 0;
-  struct victim victim = {nullptr, 0, profile->bound};
+  struct victim victim = {NULL, 0, profile->bound};
   profile->side = side;
-  if (side == nullptr || empty == nullptr ||
+  if (side == NULL || empty == NULL ||
       open_listener(&profile->idle_listener, &ignored, &ignored_length) != 0) {
-    if (empty != nullptr) {
+    if (empty != NULL) {
       stc_discard(empty);
     }
     return -1;
   }
-  if (stc_submit(finish_with_defer, profile) == nullptr) {
+  if (stc_submit(finish_with_defer, profile) == NULL) {
     stc_discard(empty);
     return -1;
   }
@@ -723,17 +723,17 @@ static int exercise_remaining(struct profile *profile) {
   if (stc_sleep(0) != 0) {
     return -1;
   }
-  struct stc_coroutine *stepper = stc_submit(step, nullptr);
-  if (stepper == nullptr) {
+  struct stc_coroutine *stepper = stc_submit(step, NULL);
+  if (stepper == NULL) {
     return -1;
   }
   stc_join(stepper);
-  stepper = stc_submit(step, nullptr);
-  if (stepper == nullptr || stc_join_for(stepper, profile->bound) != 0) {
+  stepper = stc_submit(step, NULL);
+  if (stepper == NULL || stc_join_for(stepper, profile->bound) != 0) {
     return -1;
   }
   victim.coroutine = stc_submit(pause_until_killed, &victim);
-  if (victim.coroutine == nullptr || stc_submit(kill_paused, &victim) == nullptr) {
+  if (victim.coroutine == NULL || stc_submit(kill_paused, &victim) == NULL) {
     return -1;
   }
   while (victim.deferred == 0) {
@@ -742,7 +742,7 @@ static int exercise_remaining(struct profile *profile) {
   profile->killed = 1;
   profile->watcher = stc_watch(profile->signal_reader, stc_readable | stc_edge | stc_once,
                                note_watch, note_cleanup, profile);
-  if (profile->watcher == nullptr || send_signal(profile) != 0) {
+  if (profile->watcher == NULL || send_signal(profile) != 0) {
     return -1;
   }
   while (profile->watched == 0) {
@@ -751,15 +751,15 @@ static int exercise_remaining(struct profile *profile) {
   stc_modify(profile->watcher, stc_writable | stc_edge);
   stc_yield();
   stc_unwatch(profile->watcher);
-  profile->watcher = nullptr;
+  profile->watcher = NULL;
   return finish_exercise(profile, side, empty);
 }
 
 static void coordinate(void *argument) {
   struct profile *profile = argument;
-  if (stc_submit(accept_connections, profile) == nullptr ||
-      stc_submit(echo_connections, profile) == nullptr ||
-      stc_submit(request_echoes, profile) == nullptr) {
+  if (stc_submit(accept_connections, profile) == NULL ||
+      stc_submit(echo_connections, profile) == NULL ||
+      stc_submit(request_echoes, profile) == NULL) {
     fail(profile);
     return;
   }
@@ -776,7 +776,7 @@ static void coordinate(void *argument) {
 }
 
 static int parse_rounds(const char *text, int *rounds) {
-  char *end = nullptr;
+  char *end = NULL;
   long value = strtol(text, &end, decimal);
   if (end == text || *end != '\0' || value <= 0 || value > INT_MAX) {
     return -1;
@@ -792,10 +792,10 @@ static void close_profile(struct profile *profile, int initialized) {
   close_descriptor(profile->idle_reader);
   close_descriptor(profile->idle_writer);
   close_descriptor(profile->idle_listener);
-  if (initialized && profile->pending != nullptr) {
+  if (initialized && profile->pending != NULL) {
     stc_discard(profile->pending);
   }
-  if (initialized && profile->side != nullptr) {
+  if (initialized && profile->side != NULL) {
     stc_discard(profile->side);
   }
   free(profile->connections);
@@ -829,7 +829,7 @@ int main(int argc, char **argv) {
   }
   profile.connections = calloc((size_t)profile.rounds, sizeof *profile.connections);
   profile.pending = stc_queue();
-  if (profile.connections == nullptr || profile.pending == nullptr ||
+  if (profile.connections == NULL || profile.pending == NULL ||
       open_listener(&profile.listener, &profile.address, &profile.length) != 0 ||
       open_pair(ends) != 0) {
     close_profile(&profile, 1);
@@ -844,7 +844,7 @@ int main(int argc, char **argv) {
   profile.idle_reader = ends[0];
   profile.idle_writer = ends[1];
   profile.started = clock_nanoseconds();
-  if (stc_submit(coordinate, &profile) == nullptr) {
+  if (stc_submit(coordinate, &profile) == NULL) {
     close_profile(&profile, 1);
     return 1;
   }

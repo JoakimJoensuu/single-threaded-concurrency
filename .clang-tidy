@@ -23,7 +23,7 @@ CustomChecks:
       ))
     Diagnostic:
       - BindName: ptr-bool
-        Message: compare with nullptr
+        Message: compare with NULL
         Level: Warning
   - Name: short-field-name
     Query: |
