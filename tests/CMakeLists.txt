@@ -27,6 +27,6 @@ endif()
 if(WIN32)
   # The language check does not match this executable, so clang-cl does not
   # apply CMAKE_C_STANDARD. The target's only source is that C file.
-  target_compile_options(test_coroutine PRIVATE "SHELL:/clang:-std=c17")
+  target_compile_options(test_coroutine PRIVATE "SHELL:/clang:-std=c11")
 endif()
 add_test(NAME coroutine_tests COMMAND test_coroutine)

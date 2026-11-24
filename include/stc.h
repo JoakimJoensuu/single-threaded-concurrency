@@ -3,9 +3,10 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 #ifndef unreachable
-#define unreachable() __builtin_unreachable()
+#define unreachable() abort()
 #endif
 
 struct stc_coroutine;
