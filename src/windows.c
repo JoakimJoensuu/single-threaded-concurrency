@@ -94,7 +94,7 @@ int read_scheduler_stack(void **low, size_t *size) {
 }
 
 void prepare_context(struct switch_context *context, void *stack_top, void (*entry)(void)) {
-  alignas(16) CONTEXT current;
+  _Alignas(16) CONTEXT current;
   RtlCaptureContext(&current);
   context->registers = current;
   context->captured = false;

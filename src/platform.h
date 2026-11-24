@@ -36,7 +36,7 @@ struct watch_request {
 
 #ifdef _WIN32
 struct switch_context {
-  alignas(16) CONTEXT registers;
+  _Alignas(16) CONTEXT registers;
   volatile bool captured;
 };
 
