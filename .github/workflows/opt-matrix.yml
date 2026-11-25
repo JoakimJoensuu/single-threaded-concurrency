@@ -1,0 +1,113 @@
+name: opt-matrix
+
+on:
+  pull_request:
+    paths:
+      - 'bench-variants/**'
+      - '.github/workflows/opt-matrix.yml'
+      - 'src/**'
+      - 'include/**'
+      - 'tests/bench.c'
+      - 'CMakeLists.txt'
+  push:
+    branches: [opt/interleaved-matrix]
+
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build variant benches
+        run: |
+          set -euo pipefail
+          cmake -B build-bench -DCMAKE_BUILD_TYPE=Release -DSTC_SANITIZE=OFF
+          mkdir -p bench-bins
+          for path in bench-variants/*.c; do
+            name=$(basename "$path" .c)
+            cp "$path" src/stc.c
+            cmake --build build-bench --target bench
+            cp build-bench/tests/bench "bench-bins/$name"
+            echo "built $name"
+          done
+      - name: Interleaved bench
+        run: |
+          set -euo pipefail
+          variants=(
+            baseline
+            park
+            direct
+            epoll
+            batch8
+            park-direct
+            park-epoll
+            park-batch8
+            direct-epoll
+            direct-batch8
+            epoll-batch8
+            park-direct-epoll
+            park-direct-batch8
+            park-epoll-batch8
+            direct-epoll-batch8
+            park-direct-epoll-batch8
+          )
+          rounds=8
+          : > "$RUNNER_TEMP/matrix.txt"
+          for round in $(seq 1 "$rounds"); do
+            for name in "${variants[@]}"; do
+              rate=$(taskset -c 0 "bench-bins/$name" | sed -n 's/^per_second //p' | tail -n 1)
+              echo "$name $rate" | tee -a "$RUNNER_TEMP/matrix.txt"
+              echo "round $round $name $rate"
+            done
+          done
+          python3 - <<'PY' | tee "$RUNNER_TEMP/summary.txt"
+          from collections import defaultdict
+          from pathlib import Path
+          import os
+
+          rates = defaultdict(list)
+          for line in Path(os.environ["RUNNER_TEMP"] + "/matrix.txt").read_text().splitlines():
+              name, rate = line.split()
+              rates[name].append(int(rate))
+
+          order = [
+              "baseline",
+              "park",
+              "direct",
+              "epoll",
+              "batch8",
+              "park-direct",
+              "park-epoll",
+              "park-batch8",
+              "direct-epoll",
+              "direct-batch8",
+              "epoll-batch8",
+              "park-direct-epoll",
+              "park-direct-batch8",
+              "park-epoll-batch8",
+              "direct-epoll-batch8",
+              "park-direct-epoll-batch8",
+          ]
+          rows = []
+          for name in order:
+              samples = rates[name]
+              if len(samples) != 8:
+                  raise SystemExit(f"{name}: expected 8 samples, got {samples}")
+              samples_sorted = sorted(samples)
+              median = (samples_sorted[3] + samples_sorted[4]) // 2
+              rows.append((median, name, samples))
+
+          print("### Opt matrix (ubuntu-latest, unsanitized Release, taskset -c 0)")
+          print()
+          print("Interleaved median of 8 runs on one runner.")
+          print()
+          print("| Variant | Median ops/sec | Samples |")
+          print("|---|---:|---|")
+          for median, name, samples in sorted(rows, reverse=True):
+              sample_text = ", ".join(str(s) for s in samples)
+              print(f"| {name} | {median} | {sample_text} |")
+          print()
+          best_median, best_name, _ = max(rows)
+          print(f"Best: **{best_name}** at {best_median} ops/sec")
+          PY
+          cat "$RUNNER_TEMP/summary.txt" >> "$GITHUB_STEP_SUMMARY"
