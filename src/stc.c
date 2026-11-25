@@ -69,8 +69,6 @@ struct stc_coroutine {
   struct deferral *deferrals;
   void *fake_stack;
   struct io_park *park;
-  struct io_park record;
-  struct io_slot fixed;
   struct stc_coroutine *park_next;
   struct stc_coroutine *join_head;
   struct stc_coroutine *join_next;
@@ -621,13 +619,6 @@ struct stc_coroutine *stc_submit(void *(*function)(void *), void *argument) {
   coroutine->deferrals = NULL;
   coroutine->fake_stack = NULL;
   coroutine->park = NULL;
-  coroutine->record.coroutine = NULL;
-  coroutine->record.slots = NULL;
-  coroutine->record.count = 0;
-  coroutine->record.resumed = false;
-  coroutine->fixed.park = NULL;
-  coroutine->fixed.watcher = NULL;
-  coroutine->fixed.occurred = 0;
   coroutine->park_next = NULL;
   coroutine->join_head = NULL;
   coroutine->join_next = NULL;
@@ -1155,9 +1146,6 @@ static void cancel_park(struct stc_coroutine *coroutine) {
   if (park == NULL) {
     return;
   }
-  if (park != &coroutine->record) {
-    abort();
-  }
   coroutine->park = NULL;
   unlink_parked(coroutine);
   for (size_t index = 0; index < park->count; index++) {
@@ -1167,11 +1155,8 @@ static void cancel_park(struct stc_coroutine *coroutine) {
       stc_unwatch(watcher);
     }
   }
-  if (park->slots != &coroutine->fixed) {
-    free(park->slots);
-  }
-  park->slots = NULL;
-  park->count = 0;
+  free(park->slots);
+  free(park);
 }
 
 static struct stc_coroutine *require_current(void) {
@@ -1184,27 +1169,19 @@ static struct stc_coroutine *require_current(void) {
 
 static struct io_park *create_park(size_t count) {
   struct stc_coroutine *self = require_current();
-  struct io_slot *slots = NULL;
-  struct io_park *park = &self->record;
-  if (self->park != NULL || count == 0) {
-    abort();
+  struct io_park *park = calloc(1, sizeof(*park));
+  if (park == NULL) {
+    return NULL;
   }
-  if (count == 1) {
-    slots = &self->fixed;
-  } else {
-    slots = calloc(count, sizeof(*slots));
-    if (slots == NULL) {
-      return NULL;
-    }
+  park->slots = calloc(count, sizeof(*park->slots));
+  if (park->slots == NULL) {
+    free(park);
+    return NULL;
   }
   park->coroutine = self;
-  park->slots = slots;
   park->count = count;
-  park->resumed = false;
   for (size_t index = 0; index < count; index++) {
-    slots[index].park = park;
-    slots[index].watcher = NULL;
-    slots[index].occurred = 0;
+    park->slots[index].park = park;
   }
   self->park = park;
   link_parked(self);
