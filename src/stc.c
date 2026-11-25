@@ -59,7 +59,7 @@ struct io_park {
 
 struct stc_coroutine {
   struct ready ready;
-  void (*function)(void *);
+  void *(*function)(void *);
   void *argument;
   struct switch_context context;
   void *mapping;
@@ -69,6 +69,8 @@ struct stc_coroutine {
   struct deferral *deferrals;
   void *fake_stack;
   struct io_park *park;
+  struct io_park record;
+  struct io_slot fixed;
   struct stc_coroutine *park_next;
   struct stc_coroutine *join_head;
   struct stc_coroutine *join_next;
@@ -77,6 +79,7 @@ struct stc_coroutine {
   struct stc_coroutine *queue_next;
   struct stc_coroutine *condemned_next;
   void *queue_value;
+  void *result;
   bool pushing;
   bool accepted;
   uint64_t deadline;
@@ -94,6 +97,7 @@ struct stc_watcher {
   struct ready ready;
   struct wait_source source;
   struct stc_watcher *registered;
+  struct stc_watcher *edge_next;
   void (*function)(unsigned readiness, void *argument);
   void (*cleanup)(void *argument);
   void *argument;
@@ -105,12 +109,16 @@ struct stc_watcher {
   bool queued;
   bool silenced;
   bool cleaning;
+  bool suspended;
+  bool edge_linked;
 };
 
 struct scheduler {
   struct ready *ready_head;
   struct ready *ready_tail;
   struct stc_watcher *watchers;
+  struct stc_watcher *edge_watchers;
+  struct stc_watcher *active_watcher;
   struct stc_watcher timer_watcher;
   struct stc_coroutine *current;
   struct switch_context context;
@@ -289,6 +297,7 @@ static void wake_joiners(struct stc_coroutine *coroutine) {
     }
     scheduler()->join_count--;
     clear_wait_deadline(joiner);
+    joiner->result = coroutine->result;
     if (joiner != scheduler()->current) {
       enqueue_coroutine(joiner);
     }
@@ -335,7 +344,7 @@ static void enter_coroutine(void) {
   resume_stack_tracking(NULL);
   struct stc_coroutine *self = scheduler()->current;
   self->entered = true;
-  self->function(self->argument);
+  self->result = self->function(self->argument);
   run_defers(self);
   finish_to_scheduler();
 }
@@ -542,6 +551,7 @@ static void prepare_timer_watcher(void) {
   watcher->ready.next = NULL;
   watcher->source.reserved = false;
   watcher->registered = NULL;
+  watcher->edge_next = NULL;
   watcher->function = fire_timer;
   watcher->cleanup = NULL;
   watcher->argument = NULL;
@@ -553,6 +563,8 @@ static void prepare_timer_watcher(void) {
   watcher->queued = false;
   watcher->silenced = false;
   watcher->cleaning = false;
+  watcher->suspended = false;
+  watcher->edge_linked = false;
 }
 
 int stc_initialize(void) {
@@ -569,7 +581,7 @@ int stc_initialize(void) {
   return 0;
 }
 
-struct stc_coroutine *stc_submit(void (*function)(void *), void *argument) {
+struct stc_coroutine *stc_submit(void *(*function)(void *), void *argument) {
   if (!scheduler()->initialized || function == NULL || scheduler()->running_defers) {
     abort();
   }
@@ -609,6 +621,13 @@ struct stc_coroutine *stc_submit(void (*function)(void *), void *argument) {
   coroutine->deferrals = NULL;
   coroutine->fake_stack = NULL;
   coroutine->park = NULL;
+  coroutine->record.coroutine = NULL;
+  coroutine->record.slots = NULL;
+  coroutine->record.count = 0;
+  coroutine->record.resumed = false;
+  coroutine->fixed.park = NULL;
+  coroutine->fixed.watcher = NULL;
+  coroutine->fixed.occurred = 0;
   coroutine->park_next = NULL;
   coroutine->join_head = NULL;
   coroutine->join_next = NULL;
@@ -617,6 +636,7 @@ struct stc_coroutine *stc_submit(void (*function)(void *), void *argument) {
   coroutine->queue_next = NULL;
   coroutine->condemned_next = NULL;
   coroutine->queue_value = NULL;
+  coroutine->result = NULL;
   coroutine->pushing = false;
   coroutine->accepted = false;
   coroutine->sleep_index = 0;
@@ -830,8 +850,10 @@ void stc_kill(struct stc_coroutine *coroutine) {
 
 static int join_until(struct stc_coroutine *coroutine, const uint64_t *deadline);
 
-void stc_join(struct stc_coroutine *coroutine) {
+void *stc_join(struct stc_coroutine *coroutine) {
+  struct stc_coroutine *self = scheduler()->current;
   (void)join_until(coroutine, NULL);
+  return self->result;
 }
 
 static unsigned event_mask(void) {
@@ -854,14 +876,76 @@ static unsigned terminal_conditions(unsigned occurred) {
   return occurred & (stc_error | stc_hangup | stc_read_hangup);
 }
 
+static void link_edge(struct stc_watcher *watcher) {
+  if (watcher->edge_linked) {
+    return;
+  }
+  watcher->edge_next = scheduler()->edge_watchers;
+  scheduler()->edge_watchers = watcher;
+  watcher->edge_linked = true;
+}
+
+static void unlink_edge(struct stc_watcher *watcher) {
+  struct stc_watcher *previous = NULL;
+  struct stc_watcher *current = scheduler()->edge_watchers;
+  if (!watcher->edge_linked) {
+    return;
+  }
+  while (current != NULL) {
+    if (current == watcher) {
+      if (previous == NULL) {
+        scheduler()->edge_watchers = watcher->edge_next;
+      } else {
+        previous->edge_next = watcher->edge_next;
+      }
+      watcher->edge_next = NULL;
+      watcher->edge_linked = false;
+      return;
+    }
+    previous = current;
+    current = current->edge_next;
+  }
+  abort();
+}
+
+static void retarget_edge(struct stc_watcher *watcher) {
+  if ((watcher->readiness & stc_edge) != 0) {
+    link_edge(watcher);
+    return;
+  }
+  unlink_edge(watcher);
+}
+
+static void detach_interest(struct stc_watcher *watcher) {
+  /* The shared timer stays registered for the whole run. */
+  if (watcher == &scheduler()->timer_watcher || watcher->silenced || watcher->suspended) {
+    return;
+  }
+  silence_watch(&scheduler()->platform, watcher->descriptor);
+  watcher->suspended = true;
+}
+
+static void attach_interest(struct stc_watcher *watcher) {
+  if (!watcher->suspended || watcher->silenced) {
+    return;
+  }
+  watcher->suspended = false;
+  struct watch_request request = {
+      .source = &watcher->source,
+      .descriptor = watcher->descriptor,
+      .readiness = watcher->readiness,
+  };
+  modify_watch(&scheduler()->platform, &request);
+}
+
 static void release_edges(bool complete) {
-  struct stc_watcher *watcher = scheduler()->watchers;
+  struct stc_watcher *watcher = scheduler()->edge_watchers;
   while (watcher != NULL) {
-    if (complete && (watcher->readiness & stc_edge) != 0) {
+    if (complete && (!watcher->suspended || watcher->seen != 0)) {
       watcher->latched &= watcher->seen;
     }
     watcher->seen = 0;
-    watcher = watcher->registered;
+    watcher = watcher->edge_next;
   }
 }
 
@@ -893,6 +977,7 @@ static void dispatch_ready(int count, int capacity, struct watch_event *events) 
     }
     watcher->queued = true;
     enqueue_ready(&watcher->ready);
+    detach_interest(watcher);
   }
   release_edges(count < capacity);
 }
@@ -968,6 +1053,9 @@ struct stc_watcher *stc_watch(intptr_t descriptor, unsigned readiness,
   watcher->queued = false;
   watcher->silenced = false;
   watcher->cleaning = false;
+  watcher->suspended = false;
+  watcher->edge_linked = false;
+  watcher->edge_next = NULL;
   struct watch_request request = {
       .source = &watcher->source,
       .descriptor = descriptor,
@@ -980,6 +1068,7 @@ struct stc_watcher *stc_watch(intptr_t descriptor, unsigned readiness,
   watcher->registered = scheduler()->watchers;
   scheduler()->watchers = watcher;
   scheduler()->watcher_count++;
+  retarget_edge(watcher);
   return watcher;
 }
 
@@ -996,6 +1085,7 @@ void stc_modify(struct stc_watcher *watcher, unsigned readiness) {
     remove_ready(&watcher->ready);
     watcher->queued = false;
   }
+  watcher->suspended = false;
   struct watch_request request = {
       .source = &watcher->source,
       .descriptor = watcher->descriptor,
@@ -1003,6 +1093,7 @@ void stc_modify(struct stc_watcher *watcher, unsigned readiness) {
   };
   modify_watch(&scheduler()->platform, &request);
   watcher->silenced = false;
+  retarget_edge(watcher);
 }
 
 void stc_unwatch(struct stc_watcher *watcher) {
@@ -1010,10 +1101,14 @@ void stc_unwatch(struct stc_watcher *watcher) {
     abort();
   }
   watcher->cleaning = true;
+  if (scheduler()->active_watcher == watcher) {
+    scheduler()->active_watcher = NULL;
+  }
   if (watcher->queued) {
     remove_ready(&watcher->ready);
     watcher->queued = false;
   }
+  unlink_edge(watcher);
   remove_watch(&scheduler()->platform, watcher->descriptor);
   unregister_watcher(watcher);
   void (*cleanup)(void *) = watcher->cleanup;
@@ -1060,6 +1155,9 @@ static void cancel_park(struct stc_coroutine *coroutine) {
   if (park == NULL) {
     return;
   }
+  if (park != &coroutine->record) {
+    abort();
+  }
   coroutine->park = NULL;
   unlink_parked(coroutine);
   for (size_t index = 0; index < park->count; index++) {
@@ -1069,8 +1167,11 @@ static void cancel_park(struct stc_coroutine *coroutine) {
       stc_unwatch(watcher);
     }
   }
-  free(park->slots);
-  free(park);
+  if (park->slots != &coroutine->fixed) {
+    free(park->slots);
+  }
+  park->slots = NULL;
+  park->count = 0;
 }
 
 static struct stc_coroutine *require_current(void) {
@@ -1083,19 +1184,27 @@ static struct stc_coroutine *require_current(void) {
 
 static struct io_park *create_park(size_t count) {
   struct stc_coroutine *self = require_current();
-  struct io_park *park = calloc(1, sizeof(*park));
-  if (park == NULL) {
-    return NULL;
+  struct io_slot *slots = NULL;
+  struct io_park *park = &self->record;
+  if (self->park != NULL || count == 0) {
+    abort();
   }
-  park->slots = calloc(count, sizeof(*park->slots));
-  if (park->slots == NULL) {
-    free(park);
-    return NULL;
+  if (count == 1) {
+    slots = &self->fixed;
+  } else {
+    slots = calloc(count, sizeof(*slots));
+    if (slots == NULL) {
+      return NULL;
+    }
   }
   park->coroutine = self;
+  park->slots = slots;
   park->count = count;
+  park->resumed = false;
   for (size_t index = 0; index < count; index++) {
-    park->slots[index].park = park;
+    slots[index].park = park;
+    slots[index].watcher = NULL;
+    slots[index].occurred = 0;
   }
   self->park = park;
   link_parked(self);
@@ -1893,7 +2002,13 @@ void stc_run(void) {
     unsigned readiness = watcher->pending;
     watcher->pending = 0;
     watcher->queued = false;
+    scheduler()->active_watcher = watcher;
     watcher->function(readiness, watcher->argument);
+    watcher = scheduler()->active_watcher;
+    scheduler()->active_watcher = NULL;
+    if (watcher != NULL) {
+      attach_interest(watcher);
+    }
   }
   scheduler()->running = false;
   scheduler()->stopping = false;

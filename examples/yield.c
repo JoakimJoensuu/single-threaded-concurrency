@@ -4,12 +4,13 @@
 
 enum { step_count = 3 };
 
-static void print_steps(void *argument) {
+static void *print_steps(void *argument) {
   const char *name = argument;
   for (int step = 0; step < step_count; step++) {
     printf("%s %d\n", name, step);
     stc_yield();
   }
+  return NULL;
 }
 
 int main(void) {

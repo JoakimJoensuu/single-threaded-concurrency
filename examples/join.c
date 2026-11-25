@@ -10,16 +10,18 @@ struct join_example {
   int joined;
 };
 
-static void step_once(void *argument) {
+static void *step_once(void *argument) {
   (void)argument;
   stc_yield();
+  return NULL;
 }
 
-static void wait_for_step(void *argument) {
+static void *wait_for_step(void *argument) {
   struct join_example *example = argument;
   stc_join(example->coroutine);
   printf("joined\n");
   example->joined = 1;
+  return NULL;
 }
 
 int main(void) {

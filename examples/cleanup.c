@@ -17,39 +17,42 @@ static void print_defer(void *argument) {
   printf("defer %s\n", name);
 }
 
-static void complete(void *argument) {
+static void *complete(void *argument) {
   (void)argument;
   if (stc_defer(print_defer, (void *)"first") != 0) {
-    return;
+    return NULL;
   }
   if (stc_defer(print_defer, (void *)"second") != 0) {
-    return;
+    return NULL;
   }
   printf("return\n");
+  return NULL;
 }
 
-static void leave(void *argument) {
+static void *leave(void *argument) {
   (void)argument;
   if (stc_defer(print_defer, (void *)"exit") != 0) {
-    return;
+    return NULL;
   }
   printf("before exit\n");
   stc_finish();
 }
 
-static void park(void *argument) {
+static void *park(void *argument) {
   (void)argument;
   if (stc_defer(print_defer, (void *)"killed") != 0) {
-    return;
+    return NULL;
   }
   printf("parked\n");
   stc_yield();
   printf("resumed\n");
+  return NULL;
 }
 
-static void kill_parked(void *argument) {
+static void *kill_parked(void *argument) {
   stc_kill(argument);
   printf("killer\n");
+  return NULL;
 }
 
 int main(void) {

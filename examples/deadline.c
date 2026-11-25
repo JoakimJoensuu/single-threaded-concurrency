@@ -75,7 +75,7 @@ static int open_pair(intptr_t ends[2]) {
 #endif
 }
 
-static void read_briefly(void *argument) {
+static void *read_briefly(void *argument) {
   intptr_t *descriptor = argument;
   char byte = 0;
   intptr_t count = stc_yield_read_for(*descriptor, &byte, 1,
@@ -84,6 +84,7 @@ static void read_briefly(void *argument) {
     printf("timeout\n");
     *descriptor = 0;
   }
+  return NULL;
 }
 
 int main(void) {

@@ -72,22 +72,24 @@ static int open_pair(intptr_t ends[2]) {
 #endif
 }
 
-static void send_byte(void *argument) {
+static void *send_byte(void *argument) {
   struct transferred *transferred = argument;
   char byte = 'x';
   if (stc_yield_write(transferred->writer, &byte, 1) != 1) {
-    return;
+    return NULL;
   }
+  return NULL;
 }
 
-static void print_byte(void *argument) {
+static void *print_byte(void *argument) {
   struct transferred *transferred = argument;
   char byte = 0;
   if (stc_yield_read(transferred->reader, &byte, 1) != 1) {
-    return;
+    return NULL;
   }
   printf("%c\n", byte);
   transferred->saw = 1;
+  return NULL;
 }
 
 int main(void) {

@@ -5,6 +5,38 @@ API in [include/stc.h](include/stc.h).
 
 Linux, macOS, and Windows, on x64 and arm64.
 
+## Examples
+
+[examples/](examples/)
+
+```c
+void *one(void *argument) {
+  printf("%s\n", (const char *)argument);
+  stc_yield();
+  printf("%s again\n", (const char *)argument);
+  return argument;
+}
+
+void *two(void *argument) {
+  struct stc_poll poll = {.descriptor = incoming, .readiness = stc_readable};
+  (void)argument;
+  printf("two\n");
+  stc_yield_poll_for(&poll, 1, 1000000);
+  printf("two again\n");
+  return NULL;
+}
+
+void ready(unsigned readiness, void *argument) {
+  (void)readiness;
+  printf("%s\n", (const char *)argument);
+}
+
+struct stc_coroutine *worker = stc_submit(&one, "one");
+void *kept = stc_join(worker);
+stc_submit(&two, NULL);
+stc_watch(fd, stc_readable, &ready, NULL, "fd");
+```
+
 ## Build
 
 ```sh

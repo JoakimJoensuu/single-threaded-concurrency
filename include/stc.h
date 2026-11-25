@@ -48,9 +48,10 @@ struct stc_coroutine *stc_self(void);
 /**
  * Queue a coroutine. It starts when stc_run reaches it.
  * The stack is the size a new thread would get.
+ * The function returns the value later produced by stc_join.
  * @return The coroutine, or NULL if its stack cannot be created.
  */
-struct stc_coroutine *stc_submit(void (*function)(void *), void *argument);
+struct stc_coroutine *stc_submit(void *(*function)(void *), void *argument);
 
 /** Let another queued coroutine run. The caller's locals stay. */
 void stc_yield(void);
@@ -86,8 +87,9 @@ void stc_kill(struct stc_coroutine *coroutine);
 
 /**
  * Park until the coroutine finishes or is killed. The handle is then invalid.
+ * @return The value the function returned, or NULL if it was killed.
  */
-void stc_join(struct stc_coroutine *coroutine);
+void *stc_join(struct stc_coroutine *coroutine);
 
 /**
  * Park until the coroutine finishes or is killed, waiting up to nanoseconds.

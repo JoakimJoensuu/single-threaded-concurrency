@@ -19,7 +19,7 @@ struct pull_example {
   int timed_out;
 };
 
-static void pull_briefly(void *argument) {
+static void *pull_briefly(void *argument) {
   struct pull_example *example = argument;
   void *value = NULL;
   if (stc_pull_for(example->queue, &value,
@@ -28,6 +28,7 @@ static void pull_briefly(void *argument) {
     printf("timeout\n");
     example->timed_out = 1;
   }
+  return NULL;
 }
 
 int main(void) {

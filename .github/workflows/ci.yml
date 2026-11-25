@@ -119,3 +119,16 @@ jobs:
           else
             ctest --test-dir build --output-on-failure
           fi
+      - name: Bench
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            bench=$(find build -type f -name bench.exe ! -path '*/CMakeFiles/*' | head -n 1)
+          else
+            bench=$(find build -type f -name bench ! -path '*/CMakeFiles/*' | head -n 1)
+          fi
+          "$bench" | tee "$RUNNER_TEMP/bench.txt"
+          number=$(sed -n 's/^per_second //p' "$RUNNER_TEMP/bench.txt" | tail -n 1)
+          echo "### Bench" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "$number operations per second" >> "$GITHUB_STEP_SUMMARY"

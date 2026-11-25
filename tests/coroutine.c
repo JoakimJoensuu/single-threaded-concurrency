@@ -65,78 +65,87 @@ static void expect(const char *const *names, int count) {
   }
 }
 
-static void record_steps(void *argument) {
+static void *record_steps(void *argument) {
   const char *name = argument;
   for (int step = 0; step < step_count; step++) {
     remember(name);
     stc_yield();
   }
+  return NULL;
 }
 
-static void record_twice(void *argument) {
+static void *record_twice(void *argument) {
   remember(argument);
   remember(argument);
+  return NULL;
 }
 
-static void record_once(void *argument) {
+static void *record_once(void *argument) {
   remember(argument);
+  return NULL;
 }
 
-static void keep_local(void *argument) {
+static void *keep_local(void *argument) {
   (void)argument;
   int value = 1;
   stc_yield();
   value++;
   trace()->kept_value = value;
+  return NULL;
 }
 
-static void occupy_stack(void *argument) {
+static void *occupy_stack(void *argument) {
   (void)argument;
   int scratch = 0;
   scratch++;
   stc_yield();
   (void)scratch;
+  return NULL;
 }
 
 static void remember_argument(void *argument) {
   remember(argument);
 }
 
-static void finish_with_defers(void *argument) {
+static void *finish_with_defers(void *argument) {
   (void)argument;
   assert_that(stc_defer(remember_argument, "first"), is_equal_to(0));
   assert_that(stc_defer(remember_argument, "second"), is_equal_to(0));
   remember("body");
+  return NULL;
 }
 
-static void leave_early(void *argument) {
+static void *leave_early(void *argument) {
   (void)argument;
   assert_that(stc_defer(remember_argument, "defer"), is_equal_to(0));
   remember("before");
   stc_finish();
 }
 
-static void pause_for_kill(void *argument) {
+static void *pause_for_kill(void *argument) {
   (void)argument;
   assert_that(stc_defer(remember_argument, "defer"), is_equal_to(0));
   remember("before");
   stc_yield();
   remember("after");
+  return NULL;
 }
 
 struct target {
   struct stc_coroutine *coroutine;
 };
 
-static void kill_target(void *argument) {
+static void *kill_target(void *argument) {
   struct target *target = argument;
   stc_kill(target->coroutine);
   remember("killed");
+  return NULL;
 }
 
-static void record_ran(void *argument) {
+static void *record_ran(void *argument) {
   (void)argument;
   remember("ran");
+  return NULL;
 }
 
 static void require_initialize(void) {
@@ -217,33 +226,37 @@ Ensure(kill_before_start_does_not_run_the_coroutine) {
   expect(names, 1);
 }
 
-static void sleep_briefly(void *argument) {
+static void *sleep_briefly(void *argument) {
   (void)argument;
   remember("before");
   assert_that(stc_sleep(20ULL * nanoseconds_per_millisecond), is_equal_to(0));
   remember("after");
+  return NULL;
 }
 
-static void sleep_short(void *argument) {
+static void *sleep_short(void *argument) {
   (void)argument;
   remember("short");
   assert_that(stc_sleep(30ULL * nanoseconds_per_millisecond), is_equal_to(0));
   remember("short-done");
+  return NULL;
 }
 
-static void sleep_long(void *argument) {
+static void *sleep_long(void *argument) {
   (void)argument;
   remember("long");
   assert_that(stc_sleep(70ULL * nanoseconds_per_millisecond), is_equal_to(0));
   remember("long-done");
+  return NULL;
 }
 
-static void sleep_until_killed(void *argument) {
+static void *sleep_until_killed(void *argument) {
   (void)argument;
   assert_that(stc_defer(remember_argument, "defer"), is_equal_to(0));
   remember("before");
   stc_sleep(held_milliseconds * 1ULL * nanoseconds_per_millisecond);
   remember("after");
+  return NULL;
 }
 
 Ensure(sleep_lets_another_coroutine_run) {
@@ -389,30 +402,33 @@ static void consume_watch(unsigned readiness, void *argument) {
   stc_unwatch(fixture()->watcher);
 }
 
-static void unwatch_and_finish(void *argument) {
+static void *unwatch_and_finish(void *argument) {
   (void)argument;
   remember("ran");
   stc_unwatch(fixture()->watcher);
+  return NULL;
 }
 
-static void write_after_sleep(void *argument) {
+static void *write_after_sleep(void *argument) {
   (void)argument;
   assert_that(stc_sleep(20ULL * nanoseconds_per_millisecond), is_equal_to(0));
   assert_that(send_byte(), is_equal_to(0));
   remember("wrote");
+  return NULL;
 }
 
-static void tick(void *argument) {
+static void *tick(void *argument) {
   (void)argument;
   for (;;) {
     remember("tick");
     fixture()->ticks++;
     if (fixture()->ticks == 2) {
       stc_unwatch(fixture()->watcher);
-      return;
+      return NULL;
     }
     stc_yield();
   }
+  return NULL;
 }
 
 Ensure(watcher_runs_when_the_descriptor_is_readable) {
@@ -489,10 +505,11 @@ static void remember_readiness(unsigned readiness, void *argument) {
   stc_unwatch(fixture()->watcher);
 }
 
-static void modify_to_writable(void *argument) {
+static void *modify_to_writable(void *argument) {
   (void)argument;
   stc_modify(fixture()->watcher, stc_writable);
   remember("modified");
+  return NULL;
 }
 
 static void note_once(unsigned readiness, void *argument) {
@@ -501,7 +518,7 @@ static void note_once(unsigned readiness, void *argument) {
   remember("once");
 }
 
-static void yield_twice(void *argument) {
+static void *yield_twice(void *argument) {
   (void)argument;
   remember("tick");
   stc_yield();
@@ -509,19 +526,21 @@ static void yield_twice(void *argument) {
   stc_yield();
   remember("tick");
   stc_unwatch(fixture()->watcher);
+  return NULL;
 }
 
-static void tick_past_edge(void *argument) {
+static void *tick_past_edge(void *argument) {
   (void)argument;
   for (;;) {
     remember("tick");
     fixture()->ticks++;
     if (fixture()->ticks == 3) {
       stc_unwatch(fixture()->watcher);
-      return;
+      return NULL;
     }
     stc_yield();
   }
+  return NULL;
 }
 
 Ensure(an_edge_watcher_runs_once_while_data_remains) {
@@ -617,18 +636,20 @@ Ensure(cleanup_runs_after_the_event) {
   close_pair();
 }
 
-static void read_yielding(void *argument) {
+static void *read_yielding(void *argument) {
   (void)argument;
   char byte = 0;
   intptr_t count = stc_yield_read(fixture()->readable_end, &byte, 1);
   remember(count == 1 && byte == 'x' ? "read" : "failed");
+  return NULL;
 }
 
-static void write_after_pause(void *argument) {
+static void *write_after_pause(void *argument) {
   (void)argument;
   assert_that(stc_sleep(20ULL * nanoseconds_per_millisecond), is_equal_to(0));
   assert_that(send_byte(), is_equal_to(0));
   remember("wrote");
+  return NULL;
 }
 
 Ensure(yield_read_returns_a_waiting_byte) {
@@ -653,12 +674,13 @@ Ensure(yield_read_waits_for_the_byte) {
   close_pair();
 }
 
-static void read_a_watched_descriptor(void *argument) {
+static void *read_a_watched_descriptor(void *argument) {
   (void)argument;
   char byte = 0;
   intptr_t count = stc_yield_read(fixture()->readable_end, &byte, 1);
   remember(count == -1 ? "failed" : "read");
   stc_unwatch(fixture()->watcher);
+  return NULL;
 }
 
 Ensure(yield_read_fails_while_a_watcher_owns_the_descriptor) {
@@ -765,23 +787,25 @@ static void close_link(struct link *link) {
 #endif
 }
 
-static void accept_and_read(void *argument) {
+static void *accept_and_read(void *argument) {
   struct link *link = argument;
   link->accepted = stc_yield_accept(link->listener);
   if (link->accepted < 0) {
     remember("failed");
-    return;
+    return NULL;
   }
   link->read_count = stc_yield_read(link->accepted, &link->byte, 1);
   remember("read");
+  return NULL;
 }
 
-static void connect_and_write(void *argument) {
+static void *connect_and_write(void *argument) {
   struct link *link = argument;
   link->connected = stc_yield_connect(link->client, &link->address, sizeof(link->address));
   char byte = 'z';
   link->written = stc_yield_write(link->client, &byte, 1);
   remember("wrote");
+  return NULL;
 }
 
 Ensure(yield_accept_connect_and_transfer_a_byte) {
@@ -798,7 +822,7 @@ Ensure(yield_accept_connect_and_transfer_a_byte) {
   close_link(&link);
 }
 
-static void poll_the_pair(void *argument) {
+static void *poll_the_pair(void *argument) {
   (void)argument;
   struct stc_poll polls[2] = {
       {.descriptor = fixture()->readable_end, .readiness = stc_readable},
@@ -808,6 +832,7 @@ static void poll_the_pair(void *argument) {
   remember(ready == 1 && (polls[0].occurred & stc_readable) != 0 && polls[1].occurred == 0
                ? "ready"
                : "failed");
+  return NULL;
 }
 
 Ensure(yield_poll_reports_the_readable_descriptor) {
@@ -825,20 +850,22 @@ struct parked_read {
   struct stc_coroutine *coroutine;
 };
 
-static void read_until_killed(void *argument) {
+static void *read_until_killed(void *argument) {
   (void)argument;
   assert_that(stc_defer(remember_argument, "defer"), is_equal_to(0));
   remember("before");
   char byte = 0;
   stc_yield_read(fixture()->readable_end, &byte, 1);
   remember("after");
+  return NULL;
 }
 
-static void kill_parked_reader(void *argument) {
+static void *kill_parked_reader(void *argument) {
   struct parked_read *target = argument;
   assert_that(stc_sleep(20ULL * nanoseconds_per_millisecond), is_equal_to(0));
   stc_kill(target->coroutine);
   remember("killed");
+  return NULL;
 }
 
 Ensure(kill_of_a_parked_reader_does_not_resume) {
@@ -904,18 +931,20 @@ static int was_timed_out(int result) {
 #endif
 }
 
-static void sleep_until_stopped(void *argument) {
+static void *sleep_until_stopped(void *argument) {
   (void)argument;
   remember(was_canceled(stc_sleep(pause_milliseconds * 1ULL * nanoseconds_per_millisecond)) != 0
                ? "canceled"
                : "slept");
+  return NULL;
 }
 
-static void stop_the_run(void *argument) {
+static void *stop_the_run(void *argument) {
   (void)argument;
   remember(stc_stopping() == 0 ? "running" : "already");
   stc_stop();
   remember(stc_stopping() == 1 ? "stopping" : "missed");
+  return NULL;
 }
 
 Ensure(stop_cancels_a_parked_sleep) {
@@ -928,12 +957,13 @@ Ensure(stop_cancels_a_parked_sleep) {
   assert_that(stc_stopping(), is_equal_to(0));
 }
 
-static void sleep_after_stop(void *argument) {
+static void *sleep_after_stop(void *argument) {
   (void)argument;
   stc_stop();
   remember(was_canceled(stc_sleep(pause_milliseconds * 1ULL * nanoseconds_per_millisecond)) != 0
                ? "canceled"
                : "slept");
+  return NULL;
 }
 
 Ensure(stop_rejects_a_new_sleep) {
@@ -944,12 +974,13 @@ Ensure(stop_rejects_a_new_sleep) {
   expect(names, 1);
 }
 
-static void stop_then_yield(void *argument) {
+static void *stop_then_yield(void *argument) {
   (void)argument;
   stc_stop();
   remember("stopped");
   stc_yield();
   remember("resumed");
+  return NULL;
 }
 
 Ensure(yield_still_switches_after_stop) {
@@ -961,11 +992,12 @@ Ensure(yield_still_switches_after_stop) {
   expect(names, 3);
 }
 
-static void read_until_stopped(void *argument) {
+static void *read_until_stopped(void *argument) {
   (void)argument;
   char byte = 0;
   intptr_t count = stc_yield_read(fixture()->readable_end, &byte, 1);
   remember(was_canceled((int)count) != 0 ? "canceled" : "read");
+  return NULL;
 }
 
 Ensure(stop_cancels_a_parked_read) {
@@ -986,10 +1018,11 @@ static void watch_after_stop(unsigned readiness, void *argument) {
   stc_unwatch(fixture()->watcher);
 }
 
-static void stop_without_waiting(void *argument) {
+static void *stop_without_waiting(void *argument) {
   (void)argument;
   stc_stop();
   remember("stopped");
+  return NULL;
 }
 
 Ensure(a_watcher_still_runs_after_stop) {
@@ -1010,9 +1043,10 @@ struct self_check {
   struct stc_coroutine *coroutine;
 };
 
-static void remember_self(void *argument) {
+static void *remember_self(void *argument) {
   struct self_check *check = argument;
   remember(stc_self() == check->coroutine ? "self" : "other");
+  return NULL;
 }
 
 Ensure(self_is_the_running_coroutine) {
@@ -1030,11 +1064,12 @@ static uint64_t milliseconds(int count) {
   return (uint64_t)count * (uint64_t)nanoseconds_per_millisecond;
 }
 
-static void remember_read_for(void *argument) {
+static void *remember_read_for(void *argument) {
   (void)argument;
   char byte = 0;
   intptr_t count = stc_yield_read_for(fixture()->readable_end, &byte, 1, milliseconds(0));
   remember(count == 1 && byte == 'x' ? "read" : "failed");
+  return NULL;
 }
 
 Ensure(yield_read_for_returns_a_waiting_byte) {
@@ -1048,12 +1083,13 @@ Ensure(yield_read_for_returns_a_waiting_byte) {
   close_pair();
 }
 
-static void read_until_timed_out(void *argument) {
+static void *read_until_timed_out(void *argument) {
   (void)argument;
   char byte = 0;
   intptr_t count =
       stc_yield_read_for(fixture()->readable_end, &byte, 1, milliseconds(pause_milliseconds));
   remember(was_timed_out((int)count) != 0 ? "timed" : "read");
+  return NULL;
 }
 
 Ensure(yield_read_for_times_out) {
@@ -1066,12 +1102,13 @@ Ensure(yield_read_for_times_out) {
   close_pair();
 }
 
-static void read_within_the_deadline(void *argument) {
+static void *read_within_the_deadline(void *argument) {
   (void)argument;
   char byte = 0;
   intptr_t count =
       stc_yield_read_for(fixture()->readable_end, &byte, 1, milliseconds(deadline_milliseconds));
   remember(count == 1 && byte == 'x' ? "read" : "failed");
+  return NULL;
 }
 
 Ensure(yield_read_for_waits_until_the_byte_arrives) {
@@ -1085,12 +1122,13 @@ Ensure(yield_read_for_waits_until_the_byte_arrives) {
   close_pair();
 }
 
-static void read_until_stopped_for(void *argument) {
+static void *read_until_stopped_for(void *argument) {
   (void)argument;
   char byte = 0;
   intptr_t count =
       stc_yield_read_for(fixture()->readable_end, &byte, 1, milliseconds(deadline_milliseconds));
   remember(was_canceled((int)count) != 0 ? "canceled" : "other");
+  return NULL;
 }
 
 Ensure(stop_cancels_a_timed_read) {
@@ -1104,13 +1142,14 @@ Ensure(stop_cancels_a_timed_read) {
   close_pair();
 }
 
-static void poll_until_timed_out(void *argument) {
+static void *poll_until_timed_out(void *argument) {
   (void)argument;
   struct stc_poll polls[1] = {
       {.descriptor = fixture()->readable_end, .readiness = stc_readable},
   };
   int ready = stc_yield_poll_for(polls, 1, milliseconds(pause_milliseconds));
   remember(was_timed_out(ready) != 0 ? "timed" : "ready");
+  return NULL;
 }
 
 Ensure(yield_poll_for_times_out) {
@@ -1123,10 +1162,11 @@ Ensure(yield_poll_for_times_out) {
   close_pair();
 }
 
-static void accept_until_timed_out(void *argument) {
+static void *accept_until_timed_out(void *argument) {
   struct link *link = argument;
   link->accepted = stc_yield_accept_for(link->listener, milliseconds(pause_milliseconds));
   remember(was_timed_out((int)link->accepted) != 0 ? "timed" : "accepted");
+  return NULL;
 }
 
 Ensure(yield_accept_for_times_out) {
@@ -1140,11 +1180,12 @@ Ensure(yield_accept_for_times_out) {
   close_link(&link);
 }
 
-static void write_without_waiting(void *argument) {
+static void *write_without_waiting(void *argument) {
   (void)argument;
   char byte = 'x';
   intptr_t count = stc_yield_write_for(fixture()->writable_end, &byte, 1, milliseconds(0));
   remember(count == 1 ? "wrote" : "failed");
+  return NULL;
 }
 
 Ensure(yield_write_for_returns_when_the_socket_is_writable) {
@@ -1157,13 +1198,14 @@ Ensure(yield_write_for_returns_when_the_socket_is_writable) {
   close_pair();
 }
 
-static void poll_without_waiting(void *argument) {
+static void *poll_without_waiting(void *argument) {
   (void)argument;
   struct stc_poll polls[1] = {
       {.descriptor = fixture()->readable_end, .readiness = stc_readable},
   };
   int ready = stc_yield_poll_for(polls, 1, milliseconds(0));
   remember(ready == 1 && (polls[0].occurred & stc_readable) != 0 ? "ready" : "failed");
+  return NULL;
 }
 
 Ensure(yield_poll_for_returns_a_waiting_descriptor) {
@@ -1177,18 +1219,20 @@ Ensure(yield_poll_for_returns_a_waiting_descriptor) {
   close_pair();
 }
 
-static void yield_then_finish(void *argument) {
+static void *yield_then_finish(void *argument) {
   (void)argument;
   remember("work");
   stc_yield();
   remember("done");
+  return NULL;
 }
 
-static void join_worker(void *argument) {
+static void *join_worker(void *argument) {
   struct stc_coroutine *worker = argument;
   remember("waiting");
   stc_join(worker);
   remember("joined");
+  return NULL;
 }
 
 Ensure(join_waits_until_the_coroutine_finishes) {
@@ -1201,13 +1245,14 @@ Ensure(join_waits_until_the_coroutine_finishes) {
   expect(names, 4);
 }
 
-static void submit_then_join(void *argument) {
+static void *submit_then_join(void *argument) {
   (void)argument;
   struct stc_coroutine *worker = stc_submit(record_once, "done");
   assert_that(worker, is_non_null);
   remember("waiting");
   stc_join(worker);
   remember("joined");
+  return NULL;
 }
 
 Ensure(join_waits_for_a_queued_coroutine) {
@@ -1224,11 +1269,12 @@ struct join_request {
   const char *joined;
 };
 
-static void join_named(void *argument) {
+static void *join_named(void *argument) {
   struct join_request *request = argument;
   remember(request->waiting);
   stc_join(request->coroutine);
   remember(request->joined);
+  return NULL;
 }
 
 Ensure(join_wakes_every_waiter) {
@@ -1244,18 +1290,20 @@ Ensure(join_wakes_every_waiter) {
   expect(names, (int)(sizeof(names) / sizeof(names[0])));
 }
 
-static void yield_for_kill(void *argument) {
+static void *yield_for_kill(void *argument) {
   (void)argument;
   assert_that(stc_defer(remember_argument, "defer"), is_equal_to(0));
   remember("before");
   stc_yield();
   remember("after");
+  return NULL;
 }
 
-static void kill_joined(void *argument) {
+static void *kill_joined(void *argument) {
   struct target *target = argument;
   stc_kill(target->coroutine);
   remember("killed");
+  return NULL;
 }
 
 Ensure(kill_wakes_a_joiner) {
@@ -1270,11 +1318,12 @@ Ensure(kill_wakes_a_joiner) {
   expect(names, (int)(sizeof(names) / sizeof(names[0])));
 }
 
-static void join_the_sleeper(void *argument) {
+static void *join_the_sleeper(void *argument) {
   struct callback_kill *target = argument;
   remember("waiting");
   stc_join(target->coroutine);
   remember("joined");
+  return NULL;
 }
 
 static void watcher_kills_joined(unsigned readiness, void *argument) {
@@ -1308,20 +1357,22 @@ struct joined_worker {
   struct stc_coroutine *worker;
 };
 
-static void kill_after_yield(void *argument) {
+static void *kill_after_yield(void *argument) {
   struct joined_worker *joined = argument;
   stc_yield();
   stc_kill(joined->worker);
   remember("killed");
+  return NULL;
 }
 
-static void submit_join_and_wait(void *argument) {
+static void *submit_join_and_wait(void *argument) {
   struct joined_worker *joined = argument;
   joined->worker = stc_submit(record_ran, NULL);
   assert_that(joined->worker, is_non_null);
   remember("waiting");
   stc_join(joined->worker);
   remember("joined");
+  return NULL;
 }
 
 Ensure(kill_before_start_wakes_a_joiner) {
@@ -1334,18 +1385,20 @@ Ensure(kill_before_start_wakes_a_joiner) {
   expect(names, 3);
 }
 
-static void sleep_until_canceled(void *argument) {
+static void *sleep_until_canceled(void *argument) {
   (void)argument;
   remember("working");
   remember(was_canceled(stc_sleep(pause_milliseconds * 1ULL * nanoseconds_per_millisecond)) != 0
                ? "canceled"
                : "slept");
+  return NULL;
 }
 
-static void remember_stop(void *argument) {
+static void *remember_stop(void *argument) {
   (void)argument;
   stc_stop();
   remember("stopping");
+  return NULL;
 }
 
 Ensure(stop_leaves_a_join_until_the_coroutine_finishes) {
@@ -1371,14 +1424,15 @@ static const char *const words[] = {"a", "b", "c", "d", "e", "f", "g", "h", "i"}
 
 enum { word_count = sizeof(words) / sizeof(words[0]) };
 
-static void push_words(void *argument) {
+static void *push_words(void *argument) {
   struct stc_queue *queue = argument;
   for (int index = 0; index < word_count; index++) {
     assert_that(stc_push(queue, (void *)words[index]), is_equal_to(0));
   }
+  return NULL;
 }
 
-static void pull_words(void *argument) {
+static void *pull_words(void *argument) {
   struct stc_queue *queue = argument;
   for (int index = 0; index < word_count; index++) {
     void *value = NULL;
@@ -1386,6 +1440,7 @@ static void pull_words(void *argument) {
     assert_that(value, is_equal_to_string(words[index]));
   }
   remember("ordered");
+  return NULL;
 }
 
 Ensure(pushes_keep_order) {
@@ -1400,18 +1455,20 @@ Ensure(pushes_keep_order) {
   stc_discard(queue);
 }
 
-static void pull_one(void *argument) {
+static void *pull_one(void *argument) {
   struct stc_queue *queue = argument;
   void *value = NULL;
   remember("pulling");
   assert_that(stc_pull(queue, &value), is_equal_to(0));
   remember(value);
+  return NULL;
 }
 
-static void push_one(void *argument) {
+static void *push_one(void *argument) {
   struct stc_queue *queue = argument;
   assert_that(stc_push(queue, "got"), is_equal_to(0));
   remember("pushed");
+  return NULL;
 }
 
 Ensure(pull_waits_until_a_value_is_pushed) {
@@ -1426,22 +1483,24 @@ Ensure(pull_waits_until_a_value_is_pushed) {
   stc_discard(queue);
 }
 
-static void push_two_with_limit(void *argument) {
+static void *push_two_with_limit(void *argument) {
   struct stc_queue *queue = argument;
   stc_limit(queue, 1);
   assert_that(stc_push(queue, "one"), is_equal_to(0));
   remember("pushed-one");
   assert_that(stc_push(queue, "two"), is_equal_to(0));
   remember("pushed-two");
+  return NULL;
 }
 
-static void pull_two(void *argument) {
+static void *pull_two(void *argument) {
   struct stc_queue *queue = argument;
   void *value = NULL;
   assert_that(stc_pull(queue, &value), is_equal_to(0));
   remember(value);
   assert_that(stc_pull(queue, &value), is_equal_to(0));
   remember(value);
+  return NULL;
 }
 
 Ensure(limit_parks_a_push_until_a_pull) {
@@ -1456,20 +1515,22 @@ Ensure(limit_parks_a_push_until_a_pull) {
   stc_discard(queue);
 }
 
-static void push_directly(void *argument) {
+static void *push_directly(void *argument) {
   struct stc_queue *queue = argument;
   stc_limit(queue, 0);
   remember("pushing");
   assert_that(stc_push(queue, "value"), is_equal_to(0));
   remember("pushed");
+  return NULL;
 }
 
-static void pull_directly(void *argument) {
+static void *pull_directly(void *argument) {
   struct stc_queue *queue = argument;
   void *value = NULL;
   remember("pulling");
   assert_that(stc_pull(queue, &value), is_equal_to(0));
   remember(value);
+  return NULL;
 }
 
 Ensure(a_zero_limit_hands_the_value_to_a_pull) {
@@ -1484,19 +1545,21 @@ Ensure(a_zero_limit_hands_the_value_to_a_pull) {
   stc_discard(queue);
 }
 
-static void push_and_close(void *argument) {
+static void *push_and_close(void *argument) {
   struct stc_queue *queue = argument;
   assert_that(stc_push(queue, "kept"), is_equal_to(0));
   stc_close(queue);
   remember(was_closed(stc_push(queue, "late")) != 0 ? "closed" : "open");
+  return NULL;
 }
 
-static void pull_until_closed(void *argument) {
+static void *pull_until_closed(void *argument) {
   struct stc_queue *queue = argument;
   void *value = NULL;
   assert_that(stc_pull(queue, &value), is_equal_to(0));
   remember(value);
   remember(was_closed(stc_pull(queue, &value)) != 0 ? "ended" : "open");
+  return NULL;
 }
 
 Ensure(close_returns_stored_values_then_ends) {
@@ -1511,11 +1574,12 @@ Ensure(close_returns_stored_values_then_ends) {
   stc_discard(queue);
 }
 
-static void pull_until_stopped(void *argument) {
+static void *pull_until_stopped(void *argument) {
   struct stc_queue *queue = argument;
   void *value = NULL;
   remember("pulling");
   remember(was_canceled(stc_pull(queue, &value)) != 0 ? "canceled" : "pulled");
+  return NULL;
 }
 
 Ensure(stop_cancels_a_parked_pull) {
@@ -1530,17 +1594,19 @@ Ensure(stop_cancels_a_parked_pull) {
   stc_discard(queue);
 }
 
-static void push_kept(void *argument) {
+static void *push_kept(void *argument) {
   struct stc_queue *queue = argument;
   assert_that(stc_push(queue, "kept"), is_equal_to(0));
+  return NULL;
 }
 
-static void pull_kept_then_stop(void *argument) {
+static void *pull_kept_then_stop(void *argument) {
   struct stc_queue *queue = argument;
   void *value = NULL;
   assert_that(stc_pull(queue, &value), is_equal_to(0));
   remember(value);
   remember(was_canceled(stc_pull(queue, &value)) != 0 ? "canceled" : "pulled");
+  return NULL;
 }
 
 Ensure(stop_leaves_a_stored_value) {
@@ -1556,24 +1622,27 @@ Ensure(stop_leaves_a_stored_value) {
   stc_discard(queue);
 }
 
-static void push_at_zero_until_unlimited(void *argument) {
+static void *push_at_zero_until_unlimited(void *argument) {
   struct stc_queue *queue = argument;
   stc_limit(queue, 0);
   assert_that(stc_push(queue, "later"), is_equal_to(0));
   remember("pushed");
+  return NULL;
 }
 
-static void remove_the_limit(void *argument) {
+static void *remove_the_limit(void *argument) {
   struct stc_queue *queue = argument;
   stc_unlimit(queue);
   remember("unlimited");
+  return NULL;
 }
 
-static void pull_later(void *argument) {
+static void *pull_later(void *argument) {
   struct stc_queue *queue = argument;
   void *value = NULL;
   assert_that(stc_pull(queue, &value), is_equal_to(0));
   remember(value);
+  return NULL;
 }
 
 Ensure(unlimit_wakes_a_parked_push) {
@@ -1589,16 +1658,18 @@ Ensure(unlimit_wakes_a_parked_push) {
   stc_discard(queue);
 }
 
-static void finish_soon(void *argument) {
+static void *finish_soon(void *argument) {
   (void)argument;
   remember("work");
+  return NULL;
 }
 
-static void submit_and_join_for(void *argument) {
+static void *submit_and_join_for(void *argument) {
   (void)argument;
   struct stc_coroutine *worker = stc_submit(finish_soon, NULL);
   assert_that(worker, is_non_null);
   remember(stc_join_for(worker, milliseconds(deadline_milliseconds)) == 0 ? "joined" : "timed");
+  return NULL;
 }
 
 Ensure(join_for_waits_until_the_coroutine_finishes) {
@@ -1609,17 +1680,19 @@ Ensure(join_for_waits_until_the_coroutine_finishes) {
   expect(names, 2);
 }
 
-static void sleep_while_joined(void *argument) {
+static void *sleep_while_joined(void *argument) {
   (void)argument;
   remember("working");
   assert_that(stc_sleep(milliseconds(deadline_milliseconds)), is_equal_to(0));
   remember("done");
+  return NULL;
 }
 
-static void join_briefly(void *argument) {
+static void *join_briefly(void *argument) {
   struct stc_coroutine *worker = argument;
   remember(was_timed_out(stc_join_for(worker, milliseconds(pause_milliseconds))) != 0 ? "timed"
                                                                                       : "joined");
+  return NULL;
 }
 
 Ensure(join_for_times_out) {
@@ -1632,11 +1705,12 @@ Ensure(join_for_times_out) {
   expect(names, 3);
 }
 
-static void submit_and_join_immediately(void *argument) {
+static void *submit_and_join_immediately(void *argument) {
   (void)argument;
   struct stc_coroutine *worker = stc_submit(finish_soon, NULL);
   assert_that(worker, is_non_null);
   remember(stc_join_for(worker, milliseconds(0)) == 0 ? "joined" : "timed");
+  return NULL;
 }
 
 Ensure(join_for_zero_lets_a_queued_coroutine_finish) {
@@ -1647,17 +1721,19 @@ Ensure(join_for_zero_lets_a_queued_coroutine_finish) {
   expect(names, 2);
 }
 
-static void sleep_until_the_join_stops(void *argument) {
+static void *sleep_until_the_join_stops(void *argument) {
   (void)argument;
   remember("working");
   stc_sleep(milliseconds(deadline_milliseconds));
+  return NULL;
 }
 
-static void join_until_stopped(void *argument) {
+static void *join_until_stopped(void *argument) {
   struct stc_coroutine *worker = argument;
   remember("joining");
   remember(was_canceled(stc_join_for(worker, milliseconds(deadline_milliseconds))) != 0 ? "canceled"
                                                                                         : "joined");
+  return NULL;
 }
 
 Ensure(stop_cancels_a_timed_join) {
@@ -1671,12 +1747,13 @@ Ensure(stop_cancels_a_timed_join) {
   expect(names, 4);
 }
 
-static void push_for_nothing(void *argument) {
+static void *push_for_nothing(void *argument) {
   struct stc_queue *queue = argument;
   stc_limit(queue, 0);
   remember(was_timed_out(stc_push_for(queue, "held", milliseconds(pause_milliseconds))) != 0
                ? "timed"
                : "pushed");
+  return NULL;
 }
 
 Ensure(push_for_times_out) {
@@ -1690,16 +1767,18 @@ Ensure(push_for_times_out) {
   stc_discard(queue);
 }
 
-static void push_kept_value(void *argument) {
+static void *push_kept_value(void *argument) {
   struct stc_queue *queue = argument;
   assert_that(stc_push(queue, "kept"), is_equal_to(0));
+  return NULL;
 }
 
-static void pull_kept_immediately(void *argument) {
+static void *pull_kept_immediately(void *argument) {
   struct stc_queue *queue = argument;
   void *value = NULL;
   assert_that(stc_pull_for(queue, &value, milliseconds(0)), is_equal_to(0));
   remember(value);
+  return NULL;
 }
 
 Ensure(pull_for_returns_a_stored_value) {
@@ -1714,21 +1793,23 @@ Ensure(pull_for_returns_a_stored_value) {
   stc_discard(queue);
 }
 
-static void push_after_a_pause(void *argument) {
+static void *push_after_a_pause(void *argument) {
   struct stc_queue *queue = argument;
   assert_that(stc_sleep(milliseconds(pause_milliseconds)), is_equal_to(0));
   assert_that(stc_push(queue, "got"), is_equal_to(0));
   remember("pushed");
+  return NULL;
 }
 
-static void pull_within_the_deadline(void *argument) {
+static void *pull_within_the_deadline(void *argument) {
   struct stc_queue *queue = argument;
   void *value = NULL;
   if (stc_pull_for(queue, &value, milliseconds(deadline_milliseconds)) == 0) {
     remember(value);
-    return;
+    return NULL;
   }
   remember("timed");
+  return NULL;
 }
 
 Ensure(pull_for_waits_until_the_value_arrives) {
@@ -1743,13 +1824,14 @@ Ensure(pull_for_waits_until_the_value_arrives) {
   stc_discard(queue);
 }
 
-static void pull_for_a_while(void *argument) {
+static void *pull_for_a_while(void *argument) {
   struct stc_queue *queue = argument;
   void *value = NULL;
   remember("pulling");
   remember(was_canceled(stc_pull_for(queue, &value, milliseconds(deadline_milliseconds))) != 0
                ? "canceled"
                : "pulled");
+  return NULL;
 }
 
 Ensure(stop_cancels_a_timed_pull) {

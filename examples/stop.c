@@ -10,17 +10,19 @@ enum {
   pause_milliseconds          = 20,
 };
 
-static void wait_for_stop(void *argument) {
+static void *wait_for_stop(void *argument) {
   int *canceled = argument;
   if (stc_sleep(pause_milliseconds * 1ULL * nanoseconds_per_millisecond) != 0) {
     printf("canceled\n");
     *canceled = 1;
   }
+  return NULL;
 }
 
-static void request_stop(void *argument) {
+static void *request_stop(void *argument) {
   (void)argument;
   stc_stop();
+  return NULL;
 }
 
 int main(void) {

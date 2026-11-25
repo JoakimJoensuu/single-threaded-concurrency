@@ -240,7 +240,7 @@ static void fail(struct profile *profile) {
   }
 }
 
-static void accept_connections(void *argument) {
+static void *accept_connections(void *argument) {
   struct profile *profile = argument;
   for (int index = 0; index < profile->rounds; index++) {
     if (profile->failed != 0 || stc_stopping() != 0) {
@@ -264,6 +264,7 @@ static void accept_connections(void *argument) {
     }
   }
   profile->acceptor_done = 1;
+  return NULL;
 }
 
 static int read_echo(struct profile *profile, intptr_t descriptor, int timed, char *byte) {
@@ -284,7 +285,7 @@ static int read_echo(struct profile *profile, intptr_t descriptor, int timed, ch
   return 0;
 }
 
-static void echo_connections(void *argument) {
+static void *echo_connections(void *argument) {
   struct profile *profile = argument;
   for (int index = 0; index < profile->rounds; index++) {
     if (profile->failed != 0 || stc_stopping() != 0) {
@@ -315,9 +316,10 @@ static void echo_connections(void *argument) {
     }
   }
   profile->worker_done = 1;
+  return NULL;
 }
 
-static void request_echoes(void *argument) {
+static void *request_echoes(void *argument) {
   struct profile *profile = argument;
   char request = (char)echo_byte;
   for (int index = 0; index < profile->rounds; index++) {
@@ -358,6 +360,7 @@ static void request_echoes(void *argument) {
     profile->echoed++;
   }
   profile->client_done = 1;
+  return NULL;
 }
 
 static void note_watch(unsigned readiness, void *argument) {
@@ -376,18 +379,19 @@ static void note_deferred(void *argument) {
   profile->deferred = 1;
 }
 
-static void finish_with_defer(void *argument) {
+static void *finish_with_defer(void *argument) {
   struct profile *profile = argument;
   if (stc_defer(note_deferred, profile) != 0) {
     fail(profile);
-    return;
+    return NULL;
   }
   stc_finish();
 }
 
-static void step(void *argument) {
+static void *step(void *argument) {
   (void)argument;
   stc_yield();
+  return NULL;
 }
 
 static void note_killed(void *argument) {
@@ -395,18 +399,20 @@ static void note_killed(void *argument) {
   victim->deferred = 1;
 }
 
-static void pause_until_killed(void *argument) {
+static void *pause_until_killed(void *argument) {
   struct victim *victim = argument;
   if (stc_defer(note_killed, victim) != 0) {
-    return;
+    return NULL;
   }
   stc_sleep(victim->bound);
+  return NULL;
 }
 
-static void kill_paused(void *argument) {
+static void *kill_paused(void *argument) {
   struct victim *victim = argument;
   stc_yield();
   stc_kill(victim->coroutine);
+  return NULL;
 }
 
 struct side_wait {
@@ -414,18 +420,20 @@ struct side_wait {
   struct profile *profile;
 };
 
-static void take_side(void *argument) {
+static void *take_side(void *argument) {
   struct side_wait *wait = argument;
   void *value = NULL;
   if (stc_pull_for(wait->queue, &value, wait->profile->bound) == 0 && value == wait->profile) {
     wait->profile->handed = 1;
   }
+  return NULL;
 }
 
-static void sleep_until_stopped(void *argument) {
+static void *sleep_until_stopped(void *argument) {
   struct profile *profile = argument;
   stc_sleep(profile->bound);
   profile->stopped = stc_stopping();
+  return NULL;
 }
 
 static int send_one(intptr_t writer) {
@@ -504,20 +512,22 @@ static void mark_deferred(void *argument) {
   crossings->deferred = 1;
 }
 
-static void sleep_marked(void *argument) {
+static void *sleep_marked(void *argument) {
   struct crossings *crossings = argument;
   if (stc_defer(mark_deferred, crossings) != 0) {
     crossings->ready = -1;
-    return;
+    return NULL;
   }
   crossings->ready = 1;
   stc_sleep(crossings->profile->bound);
   crossings->ready = -1;
+  return NULL;
 }
 
-static void pending_runs(void *argument) {
+static void *pending_runs(void *argument) {
   struct crossings *crossings = argument;
   crossings->pending_ran = 1;
+  return NULL;
 }
 
 static void kill_marked(struct crossings *crossings) {
@@ -755,24 +765,25 @@ static int exercise_remaining(struct profile *profile) {
   return finish_exercise(profile, side, empty);
 }
 
-static void coordinate(void *argument) {
+static void *coordinate(void *argument) {
   struct profile *profile = argument;
   if (stc_submit(accept_connections, profile) == NULL ||
       stc_submit(echo_connections, profile) == NULL ||
       stc_submit(request_echoes, profile) == NULL) {
     fail(profile);
-    return;
+    return NULL;
   }
   while (profile->acceptor_done + profile->worker_done + profile->client_done < party_count) {
     stc_yield();
   }
   if (profile->failed != 0) {
-    return;
+    return NULL;
   }
   if (exercise_remaining(profile) != 0) {
     release_background(profile);
     fail(profile);
   }
+  return NULL;
 }
 
 static int parse_rounds(const char *text, int *rounds) {

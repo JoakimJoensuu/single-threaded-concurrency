@@ -10,18 +10,20 @@ struct handoff {
   int pulled;
 };
 
-static void send_word(void *argument) {
+static void *send_word(void *argument) {
   struct handoff *handoff = argument;
   stc_push(handoff->queue, "pulled");
+  return NULL;
 }
 
-static void receive_word(void *argument) {
+static void *receive_word(void *argument) {
   struct handoff *handoff = argument;
   void *value = NULL;
   if (stc_pull(handoff->queue, &value) == 0) {
     printf("%s\n", (const char *)value);
     handoff->pulled = 1;
   }
+  return NULL;
 }
 
 int main(void) {
