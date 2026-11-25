@@ -20,6 +20,25 @@
 #include <time.h>
 #include <unistd.h>
 
+/*
+ * x86_64 and arm64 values. A libc can hide them when _POSIX_C_SOURCE is set.
+ */
+#ifndef MAP_ANONYMOUS
+#ifdef MAP_ANON
+#define MAP_ANONYMOUS MAP_ANON
+#else
+#define MAP_ANONYMOUS 0x20
+#endif
+#endif
+
+#ifndef EPOLLEXCLUSIVE
+#define EPOLLEXCLUSIVE (1U << 28)
+#endif
+
+#ifndef EPOLLWAKEUP
+#define EPOLLWAKEUP (1U << 29)
+#endif
+
 enum { default_stack_size = 2 * 1024 * 1024 };
 enum { map_line_length = 256, hexadecimal = 16 };
 
