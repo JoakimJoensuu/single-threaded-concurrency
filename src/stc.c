@@ -121,6 +121,7 @@ struct scheduler {
   struct stc_watcher *active_watcher;
   struct stc_watcher timer_watcher;
   struct stc_coroutine *current;
+  struct stc_coroutine *departed;
   struct switch_context context;
   void *stack;
   size_t stack_size;
@@ -191,6 +192,9 @@ static void free_deferrals(struct stc_coroutine *coroutine) {
 }
 
 static void destroy_coroutine(struct stc_coroutine *coroutine) {
+  if (scheduler()->departed == coroutine) {
+    scheduler()->departed = NULL;
+  }
   if (coroutine->join_head != NULL || coroutine->joining != NULL || coroutine->queue_wait != NULL) {
     abort();
   }
@@ -248,14 +252,38 @@ static void swap_between(struct stc_coroutine *origin, struct stc_coroutine *tar
 
 static void switch_from_scheduler(struct stc_coroutine *target) {
   scheduler()->current = target;
+  scheduler()->departed = target;
   note_stack_switch(&scheduler()->fake_stack, target->stack, target->stack_size);
   swap_from_scheduler(target);
   resume_stack_tracking(scheduler()->fake_stack);
   scheduler()->current = NULL;
 }
 
+static bool switch_directly(struct stc_coroutine *self) {
+  struct ready *head = scheduler()->ready_head;
+  struct stc_coroutine *target = NULL;
+  if (scheduler()->condemned_head != NULL || scheduler()->sleep_count > 0 ||
+      scheduler()->watcher_count > 0 || head == NULL || head->kind != ready_coroutine) {
+    return false;
+  }
+  target = (struct stc_coroutine *)dequeue_ready();
+  target->listed = false;
+  if (target == self) {
+    return true;
+  }
+  scheduler()->current = target;
+  scheduler()->departed = target;
+  note_stack_switch(&self->fake_stack, target->stack, target->stack_size);
+  swap_between(self, target);
+  resume_stack_tracking(self->fake_stack);
+  return true;
+}
+
 static void yield_to_scheduler(void) {
   struct stc_coroutine *self = scheduler()->current;
+  if (switch_directly(self)) {
+    return;
+  }
   note_stack_switch(&self->fake_stack, scheduler()->stack, scheduler()->stack_size);
   scheduler()->current = NULL;
   swap_to_scheduler(self);
@@ -1993,8 +2021,10 @@ void stc_run(void) {
       struct stc_coroutine *coroutine = (struct stc_coroutine *)next;
       coroutine->listed = false;
       switch_from_scheduler(coroutine);
-      if (coroutine->finished) {
-        destroy_coroutine(coroutine);
+      struct stc_coroutine *departed = scheduler()->departed;
+      scheduler()->departed = NULL;
+      if (departed != NULL && departed->finished) {
+        destroy_coroutine(departed);
       }
       continue;
     }
