@@ -266,6 +266,10 @@ static int read_baseline(uint64_t *baseline) {
   }
 #ifdef __linux__
   file = fopen(path, "re");
+#elif defined(_WIN32)
+  if (fopen_s(&file, path, "r") != 0) {
+    return 1;
+  }
 #else
   file = fopen(path, "r");
 #endif
@@ -286,10 +290,15 @@ static int read_baseline(uint64_t *baseline) {
 }
 
 static int write_result(uint64_t per_second) {
+  FILE *file = NULL;
 #ifdef __linux__
-  FILE *file = fopen("bench-result.txt", "we");
+  file = fopen("bench-result.txt", "we");
+#elif defined(_WIN32)
+  if (fopen_s(&file, "bench-result.txt", "w") != 0) {
+    return -1;
+  }
 #else
-  FILE *file = fopen("bench-result.txt", "w");
+  file = fopen("bench-result.txt", "w");
 #endif
   if (file == NULL) {
     return -1;
