@@ -2,6 +2,32 @@
 
 Do not restate language or protocol standards.
 
+## Principles
+
+Rigor and formality. Be precise and exact. Formality is the highest degree:
+mathematical laws drive and evaluate the work. Be rigorous without being
+formal when that is enough.
+
+Separation of concerns. Deal with one aspect of a problem at a time.
+Separate aspects by time, by quality, by view, or by part.
+
+Modularity. Divide a complex system into simpler modules. A module has high
+cohesion and low coupling, so the system can be decomposed, composed,
+understood, and changed through its pieces.
+
+Abstraction. Keep the important aspects and ignore the details. What counts
+as a detail depends on the purpose.
+
+Anticipation of change. Find the likely changes. Isolate each one in a small
+part, so the change stays there.
+
+Generality. Look for a more general problem behind the one at hand. The
+general problem may be no harder, and its solution is more likely to be
+reused. Balance that against speed, memory, and development cost.
+
+Incrementality. Proceed in steps. Each step is closer to the goal than the
+previous one. Deliver a useful early subset and get feedback.
+
 ## Language
 
 Library source is ISO C11. No extensions.
