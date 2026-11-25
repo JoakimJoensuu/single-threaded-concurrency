@@ -30,7 +30,7 @@ Tools and other files refer to it, or say nothing.
 
 ## Errors
 
-Programming errors call unreachable(), expected failures still return an error.
+A programming error does not return. An expected failure returns an error.
 
 ## Names
 

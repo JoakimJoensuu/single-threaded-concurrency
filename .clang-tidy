@@ -36,3 +36,4 @@ CheckOptions:
   readability-identifier-length.IgnoredVariableNames: '^i$'
   readability-implicit-bool-conversion.AllowLogicalOperatorConversion: true
   bugprone-easily-swappable-parameters.IgnoredParameterNames: nanoseconds
+  misc-include-cleaner.IgnoreHeaders: 'bits/types/struct_itimerspec\.h'

@@ -16,6 +16,7 @@
 #endif
 
 #include <errno.h>
+#include <stdlib.h>
 
 #include <cgreen/assertions.h>
 #include <cgreen/constraint_syntax_helpers.h>
@@ -50,7 +51,7 @@ static struct trace *trace(void) {
 static void remember(const char *name) {
   struct trace *current = trace();
   if (trace_capacity <= current->count) {
-    unreachable();
+    abort();
   }
   current->names[current->count] = name;
   current->count++;

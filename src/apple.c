@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
+#include <stdlib.h>
 #include <sys/event.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -26,7 +27,7 @@ static int descriptor_of(intptr_t descriptor) {
 static int collect_ready(struct platform_state *platform, struct watch_event *ready, int capacity,
                          const struct timespec *timeout) {
   if (capacity <= 0 || ready_batch_capacity < capacity) {
-    unreachable();
+    abort();
   }
   struct kevent events[ready_batch_capacity];
   for (;;) {
@@ -35,12 +36,12 @@ static int collect_ready(struct platform_state *platform, struct watch_event *re
       if (errno == EINTR) {
         continue;
       }
-      unreachable();
+      abort();
     }
     for (int index = 0; index < count; index++) {
       struct wait_source *source = events[index].udata;
       if (source == NULL) {
-        unreachable();
+        abort();
       }
       ready[index].source = source;
       ready[index].occurred = 0;
@@ -69,7 +70,7 @@ static int collect_ready(struct platform_state *platform, struct watch_event *re
           occurred |= stc_hangup;
         }
       } else {
-        unreachable();
+        abort();
       }
       ready[index].occurred = occurred;
     }
@@ -87,7 +88,7 @@ size_t page_size(void) {
 
 void release_stack(void *mapping, size_t mapping_size) {
   if (munmap(mapping, mapping_size) != 0) {
-    unreachable();
+    abort();
   }
 }
 
@@ -149,7 +150,7 @@ void swap_context(struct switch_context *origin, struct switch_context *target, 
 uint64_t monotonic_now(void) {
   struct timespec time;
   if (clock_gettime(CLOCK_MONOTONIC, &time) != 0) {
-    unreachable();
+    abort();
   }
   return ((uint64_t)time.tv_sec * nanoseconds_per_second) + (uint64_t)time.tv_nsec;
 }
@@ -184,7 +185,7 @@ void disarm_timer(struct platform_state *platform) {
   struct kevent change;
   EV_SET(&change, 1, EVFILT_TIMER, EV_DELETE, 0, 0, NULL);
   if (kevent(platform->wait_fd, &change, 1, NULL, 0, NULL) == -1 && errno != ENOENT) {
-    unreachable();
+    abort();
   }
   platform->timer_armed = false;
 }
@@ -251,12 +252,12 @@ int add_watch(struct platform_state *platform, const struct watch_request *reque
 
 void modify_watch(struct platform_state *platform, const struct watch_request *request) {
   if (request == NULL || request->source == NULL) {
-    unreachable();
+    abort();
   }
   int watched = descriptor_of(request->descriptor);
   if (watched < 0 || (request->readiness & unsupported_readiness()) != 0 ||
       set_filters(platform, (uintptr_t)watched, request->source, request->readiness) != 0) {
-    unreachable();
+    abort();
   }
 }
 
@@ -267,12 +268,12 @@ void silence_watch(struct platform_state *platform, intptr_t descriptor) {
 void remove_watch(struct platform_state *platform, intptr_t descriptor) {
   int watched = descriptor_of(descriptor);
   if (watched < 0) {
-    unreachable();
+    abort();
   }
   uintptr_t ident = (uintptr_t)watched;
   if (update_filter(platform, ident, EVFILT_READ, false, NULL) != 0 ||
       update_filter(platform, ident, EVFILT_WRITE, false, NULL) != 0) {
-    unreachable();
+    abort();
   }
 }
 

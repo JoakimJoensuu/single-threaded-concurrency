@@ -40,7 +40,7 @@ size_t page_size(void) {
 void release_stack(void *mapping, size_t mapping_size) {
   (void)mapping_size;
   if (VirtualFree(mapping, 0, MEM_RELEASE) == 0) {
-    unreachable();
+    abort();
   }
 }
 
@@ -134,7 +134,7 @@ void swap_context(struct switch_context *origin, struct switch_context *target, 
     (void)stack_size;
 #endif
     RtlRestoreContext(&target->registers, NULL);
-    unreachable();
+    abort();
   }
   origin->captured = false;
 }
@@ -351,7 +351,7 @@ static int collect_sockets(struct platform_state *platform, struct watch_event *
     }
   }
   if (result == SOCKET_ERROR) {
-    unreachable();
+    abort();
   }
   for (ULONG index = 0; index < count && written < capacity; index++) {
     short happened = relevant_events(polls[index].revents, polls[index].events);
@@ -399,7 +399,7 @@ static void discard_signaled_watches(struct platform_state *platform) {
     if (WSAEnumNetworkEvents(platform->watch_polls[index].fd, platform->watch_events[index],
                              &network) != 0 &&
         WSAResetEvent(platform->watch_events[index]) == FALSE) {
-      unreachable();
+      abort();
     }
   }
 }
@@ -426,7 +426,7 @@ static bool wait_for_activity(struct platform_state *platform) {
   }
   DWORD result = WaitForMultipleObjects(count, handles, FALSE, INFINITE);
   if (result < WAIT_OBJECT_0 || result >= WAIT_OBJECT_0 + count) {
-    unreachable();
+    abort();
   }
   return timer_at >= 0 && result == WAIT_OBJECT_0 + (DWORD)timer_at;
 }
@@ -474,7 +474,7 @@ void disarm_timer(struct platform_state *platform) {
     return;
   }
   if (CancelWaitableTimer(platform->timer) == 0) {
-    unreachable();
+    abort();
   }
   platform->timer_armed = false;
 }
@@ -490,7 +490,7 @@ static int collect_timer(struct platform_state *platform, struct watch_event *re
     return 0;
   }
   if (result != WAIT_OBJECT_0) {
-    unreachable();
+    abort();
   }
   ready[0].source = &platform->timer_source;
   ready[0].occurred = 0;
@@ -499,7 +499,7 @@ static int collect_timer(struct platform_state *platform, struct watch_event *re
 
 int wait_ready(struct platform_state *platform, struct watch_event *ready, int capacity) {
   if (capacity <= 0 || ready_batch_capacity < capacity) {
-    unreachable();
+    abort();
   }
   if (platform->watch_count == 0) {
     return collect_timer(platform, ready, INFINITE);
@@ -519,7 +519,7 @@ int wait_ready(struct platform_state *platform, struct watch_event *ready, int c
 
 int poll_ready(struct platform_state *platform, struct watch_event *ready, int capacity) {
   if (capacity <= 0 || ready_batch_capacity < capacity) {
-    unreachable();
+    abort();
   }
   if (platform->watch_count == 0) {
     return collect_timer(platform, ready, 0);
@@ -558,12 +558,12 @@ int add_watch(struct platform_state *platform, const struct watch_request *reque
 void modify_watch(struct platform_state *platform, const struct watch_request *request) {
   if (request == NULL || request->source == NULL ||
       (request->readiness & unsupported_readiness()) != 0) {
-    unreachable();
+    abort();
   }
   int index = find_watch(platform, request->descriptor);
   if (index < 0 || WSAEventSelect(platform->watch_polls[index].fd, platform->watch_events[index],
                                   network_events(request->readiness)) != 0) {
-    unreachable();
+    abort();
   }
   platform->watch_sources[index] = request->source;
   platform->watch_polls[index].events = poll_events(request->readiness);
@@ -574,7 +574,7 @@ void modify_watch(struct platform_state *platform, const struct watch_request *r
 void silence_watch(struct platform_state *platform, intptr_t descriptor) {
   int index = find_watch(platform, descriptor);
   if (index < 0 || WSAEventSelect(platform->watch_polls[index].fd, NULL, 0) != 0) {
-    unreachable();
+    abort();
   }
   platform->watch_active[index] = 0;
 }
@@ -582,7 +582,7 @@ void silence_watch(struct platform_state *platform, intptr_t descriptor) {
 void remove_watch(struct platform_state *platform, intptr_t descriptor) {
   int index = find_watch(platform, descriptor);
   if (index < 0) {
-    unreachable();
+    abort();
   }
   WSAEventSelect(platform->watch_polls[index].fd, NULL, 0);
   WSACloseEvent(platform->watch_events[index]);

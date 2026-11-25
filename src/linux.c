@@ -5,7 +5,6 @@
 #include <asm-generic/errno-base.h>
 #include <asm-generic/errno.h>
 #include <bits/time.h>
-#include <bits/types/struct_itimerspec.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -42,7 +41,7 @@ static int descriptor_of(intptr_t descriptor) {
 static int collect_ready(struct platform_state *platform, struct watch_event *ready, int capacity,
                          int timeout) {
   if (capacity <= 0 || ready_batch_capacity < capacity) {
-    unreachable();
+    abort();
   }
   struct epoll_event events[ready_batch_capacity];
   for (;;) {
@@ -51,12 +50,12 @@ static int collect_ready(struct platform_state *platform, struct watch_event *re
       if (errno == EINTR) {
         continue;
       }
-      unreachable();
+      abort();
     }
     for (int index = 0; index < count; index++) {
       struct wait_source *source = events[index].data.ptr;
       if (source == NULL) {
-        unreachable();
+        abort();
       }
       ready[index].source = source;
       ready[index].occurred = source->timer ? 0 : occurred_from_epoll(events[index].events);
@@ -75,7 +74,7 @@ size_t page_size(void) {
 
 void release_stack(void *mapping, size_t mapping_size) {
   if (munmap(mapping, mapping_size) != 0) {
-    unreachable();
+    abort();
   }
 }
 
@@ -165,7 +164,7 @@ void swap_context(struct switch_context *origin, struct switch_context *target, 
 uint64_t monotonic_now(void) {
   struct timespec time;
   if (clock_gettime(CLOCK_MONOTONIC, &time) != 0) {
-    unreachable();
+    abort();
   }
   return ((uint64_t)time.tv_sec * nanoseconds_per_second) + (uint64_t)time.tv_nsec;
 }
@@ -204,7 +203,7 @@ void disarm_timer(struct platform_state *platform) {
   }
   struct itimerspec specification = {0};
   if (timerfd_settime(platform->timer_fd, 0, &specification, NULL) != 0) {
-    unreachable();
+    abort();
   }
   platform->timer_armed = false;
 }
@@ -213,7 +212,7 @@ void clear_timer(struct platform_state *platform) {
   uint64_t expirations = 0;
   ssize_t result = read(platform->timer_fd, &expirations, sizeof expirations);
   if (result < 0 && errno != EAGAIN) {
-    unreachable();
+    abort();
   }
 }
 
@@ -325,35 +324,35 @@ int add_watch(struct platform_state *platform, const struct watch_request *reque
 
 void modify_watch(struct platform_state *platform, const struct watch_request *request) {
   if (request == NULL || request->source == NULL) {
-    unreachable();
+    abort();
   }
   int watched = descriptor_of(request->descriptor);
   if (watched < 0) {
-    unreachable();
+    abort();
   }
   if (control_watch(platform, EPOLL_CTL_MOD, request, watched) == 0) {
     return;
   }
   if (errno != ENOENT && errno != EINVAL) {
-    unreachable();
+    abort();
   }
   struct epoll_event event = {0};
   if (epoll_ctl(platform->wait_fd, EPOLL_CTL_DEL, watched, &event) != 0 && errno != ENOENT) {
-    unreachable();
+    abort();
   }
   if (control_watch(platform, EPOLL_CTL_ADD, request, watched) != 0) {
-    unreachable();
+    abort();
   }
 }
 
 void silence_watch(struct platform_state *platform, intptr_t descriptor) {
   int watched = descriptor_of(descriptor);
   if (watched < 0) {
-    unreachable();
+    abort();
   }
   struct epoll_event event = {0};
   if (epoll_ctl(platform->wait_fd, EPOLL_CTL_DEL, watched, &event) != 0 && errno != ENOENT) {
-    unreachable();
+    abort();
   }
 }
 
