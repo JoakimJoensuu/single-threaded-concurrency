@@ -379,8 +379,8 @@ static int collect_available(struct platform_state *platform, struct watch_event
     timer_fired = consume_timer(platform);
   }
   if (timer_fired && written < capacity) {
-    ready[written].source = &platform->timer_source;
-    ready[written].occurred = 0;
+    ready[written].source = platform->timer_watch;
+    ready[written].occurred = stc_readable;
     written++;
   }
   return collect_sockets(platform, ready, capacity, written);
@@ -431,8 +431,8 @@ static bool wait_for_activity(struct platform_state *platform) {
   return timer_at >= 0 && result == WAIT_OBJECT_0 + (DWORD)timer_at;
 }
 
-int open_platform(struct platform_state *platform) {
-  platform->timer_source.timer = true;
+int open_platform(struct platform_state *platform, struct wait_source *timer) {
+  platform->timer_watch = timer;
   platform->timer_armed = false;
   platform->timer_deadline = 0;
   platform->watch_sources = NULL;
@@ -492,8 +492,8 @@ static int collect_timer(struct platform_state *platform, struct watch_event *re
   if (result != WAIT_OBJECT_0) {
     abort();
   }
-  ready[0].source = &platform->timer_source;
-  ready[0].occurred = 0;
+  ready[0].source = platform->timer_watch;
+  ready[0].occurred = stc_readable;
   return 1;
 }
 

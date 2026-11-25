@@ -45,7 +45,8 @@ static int collect_ready(struct platform_state *platform, struct watch_event *re
       }
       ready[index].source = source;
       ready[index].occurred = 0;
-      if (source->timer) {
+      if (events[index].filter == EVFILT_TIMER) {
+        ready[index].occurred = stc_readable;
         continue;
       }
       unsigned occurred = 0;
@@ -155,8 +156,8 @@ uint64_t monotonic_now(void) {
   return ((uint64_t)time.tv_sec * nanoseconds_per_second) + (uint64_t)time.tv_nsec;
 }
 
-int open_platform(struct platform_state *platform) {
-  platform->timer_source.timer = true;
+int open_platform(struct platform_state *platform, struct wait_source *timer) {
+  platform->timer_watch = timer;
   platform->timer_armed = false;
   platform->wait_fd = kqueue();
   if (platform->wait_fd == -1) {
@@ -170,7 +171,7 @@ int arm_timer(struct platform_state *platform, uint64_t deadline) {
   uint64_t remaining = deadline > now ? deadline - now : 1;
   struct kevent change;
   EV_SET(&change, 1, EVFILT_TIMER, EV_ADD | EV_ENABLE | EV_ONESHOT, NOTE_NSECONDS,
-         (intptr_t)remaining, &platform->timer_source);
+         (intptr_t)remaining, platform->timer_watch);
   if (kevent(platform->wait_fd, &change, 1, NULL, 0, NULL) == -1) {
     return -1;
   }

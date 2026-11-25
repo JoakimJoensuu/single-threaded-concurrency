@@ -77,7 +77,7 @@ static int collect_ready(struct platform_state *platform, struct watch_event *re
         abort();
       }
       ready[index].source = source;
-      ready[index].occurred = source->timer ? 0 : occurred_from_epoll(events[index].events);
+      ready[index].occurred = occurred_from_epoll(events[index].events);
     }
     return count;
   }
@@ -188,8 +188,7 @@ uint64_t monotonic_now(void) {
   return ((uint64_t)time.tv_sec * nanoseconds_per_second) + (uint64_t)time.tv_nsec;
 }
 
-int open_platform(struct platform_state *platform) {
-  platform->timer_source.timer = true;
+int open_platform(struct platform_state *platform, struct wait_source *timer) {
   platform->timer_armed = false;
   platform->wait_fd = epoll_create1(EPOLL_CLOEXEC);
   platform->timer_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
@@ -198,7 +197,7 @@ int open_platform(struct platform_state *platform) {
   }
   struct epoll_event event = {0};
   event.events = EPOLLIN;
-  event.data.ptr = &platform->timer_source;
+  event.data.ptr = timer;
   if (epoll_ctl(platform->wait_fd, EPOLL_CTL_ADD, platform->timer_fd, &event) != 0) {
     return -1;
   }

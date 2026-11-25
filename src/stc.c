@@ -111,6 +111,7 @@ struct scheduler {
   struct ready *ready_head;
   struct ready *ready_tail;
   struct stc_watcher *watchers;
+  struct stc_watcher timer_watcher;
   struct stc_coroutine *current;
   struct switch_context context;
   void *stack;
@@ -528,13 +529,40 @@ static void wake_due(void) {
   rearm_timer();
 }
 
+static void fire_timer(unsigned readiness, void *argument) {
+  (void)readiness;
+  (void)argument;
+  clear_timer(&scheduler()->platform);
+  wake_due();
+}
+
+static void prepare_timer_watcher(void) {
+  struct stc_watcher *watcher = &scheduler()->timer_watcher;
+  watcher->ready.kind = ready_watcher;
+  watcher->ready.next = NULL;
+  watcher->source.reserved = false;
+  watcher->registered = NULL;
+  watcher->function = fire_timer;
+  watcher->cleanup = NULL;
+  watcher->argument = NULL;
+  watcher->descriptor = -1;
+  watcher->readiness = stc_readable;
+  watcher->pending = 0;
+  watcher->latched = 0;
+  watcher->seen = 0;
+  watcher->queued = false;
+  watcher->silenced = false;
+  watcher->cleaning = false;
+}
+
 int stc_initialize(void) {
   if (scheduler()->initialized) {
     abort();
   }
+  prepare_timer_watcher();
   if (read_scheduler_stack(&scheduler()->stack, &scheduler()->stack_size) != 0 ||
       read_stack_limit(&scheduler()->stack_limit) != 0 ||
-      open_platform(&scheduler()->platform) != 0) {
+      open_platform(&scheduler()->platform, &scheduler()->timer_watcher.source) != 0) {
     return -1;
   }
   scheduler()->initialized = true;
@@ -838,13 +866,8 @@ static void release_edges(bool complete) {
 }
 
 static void dispatch_ready(int count, int capacity, struct watch_event *events) {
-  bool timer_fired = false;
   for (int index = 0; index < count; index++) {
     struct wait_source *source = events[index].source;
-    if (source->timer) {
-      timer_fired = true;
-      continue;
-    }
     struct stc_watcher *watcher = watcher_from(source);
     if (watcher->silenced) {
       continue;
@@ -872,10 +895,6 @@ static void dispatch_ready(int count, int capacity, struct watch_event *events) 
     enqueue_ready(&watcher->ready);
   }
   release_edges(count < capacity);
-  if (timer_fired) {
-    clear_timer(&scheduler()->platform);
-    wake_due();
-  }
 }
 
 static void accept_blocked(void) {
@@ -937,7 +956,7 @@ struct stc_watcher *stc_watch(intptr_t descriptor, unsigned readiness,
   }
   watcher->ready.kind = ready_watcher;
   watcher->ready.next = NULL;
-  watcher->source.timer = false;
+  watcher->source.reserved = false;
   watcher->function = function;
   watcher->cleanup = cleanup;
   watcher->argument = argument;

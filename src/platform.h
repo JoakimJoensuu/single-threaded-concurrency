@@ -20,7 +20,7 @@ enum {
 };
 
 struct wait_source {
-  bool timer;
+  bool reserved;
 };
 
 struct watch_event {
@@ -41,7 +41,7 @@ struct switch_context {
 };
 
 struct platform_state {
-  struct wait_source timer_source;
+  struct wait_source *timer_watch;
   HANDLE timer;
   bool timer_armed;
   uint64_t timer_deadline;
@@ -58,7 +58,9 @@ struct switch_context {
 };
 
 struct platform_state {
-  struct wait_source timer_source;
+#ifndef __linux__
+  struct wait_source *timer_watch;
+#endif
   int wait_fd;
 #ifdef __linux__
   int timer_fd;
@@ -72,7 +74,7 @@ void swap_stacks(void **origin, void **target);
 void *prepare_entry(void *stack_top, void (*entry)(void));
 #endif
 
-int open_platform(struct platform_state *platform);
+int open_platform(struct platform_state *platform, struct wait_source *timer);
 uint64_t monotonic_now(void);
 int arm_timer(struct platform_state *platform, uint64_t deadline);
 void disarm_timer(struct platform_state *platform);
