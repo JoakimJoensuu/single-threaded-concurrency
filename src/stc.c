@@ -69,8 +69,6 @@ struct stc_coroutine {
   struct deferral *deferrals;
   void *fake_stack;
   struct io_park *park;
-  struct io_park record;
-  struct io_slot fixed;
   struct stc_coroutine *park_next;
   struct stc_coroutine *join_head;
   struct stc_coroutine *join_next;
@@ -121,6 +119,7 @@ struct scheduler {
   struct stc_watcher *active_watcher;
   struct stc_watcher timer_watcher;
   struct stc_coroutine *current;
+  struct stc_coroutine *departed;
   struct switch_context context;
   void *stack;
   size_t stack_size;
@@ -191,6 +190,9 @@ static void free_deferrals(struct stc_coroutine *coroutine) {
 }
 
 static void destroy_coroutine(struct stc_coroutine *coroutine) {
+  if (scheduler()->departed == coroutine) {
+    scheduler()->departed = NULL;
+  }
   if (coroutine->join_head != NULL || coroutine->joining != NULL || coroutine->queue_wait != NULL) {
     abort();
   }
@@ -248,14 +250,38 @@ static void swap_between(struct stc_coroutine *origin, struct stc_coroutine *tar
 
 static void switch_from_scheduler(struct stc_coroutine *target) {
   scheduler()->current = target;
+  scheduler()->departed = target;
   note_stack_switch(&scheduler()->fake_stack, target->stack, target->stack_size);
   swap_from_scheduler(target);
   resume_stack_tracking(scheduler()->fake_stack);
   scheduler()->current = NULL;
 }
 
+static bool switch_directly(struct stc_coroutine *self) {
+  struct ready *head = scheduler()->ready_head;
+  struct stc_coroutine *target = NULL;
+  if (scheduler()->condemned_head != NULL || scheduler()->sleep_count > 0 ||
+      scheduler()->watcher_count > 0 || head == NULL || head->kind != ready_coroutine) {
+    return false;
+  }
+  target = (struct stc_coroutine *)dequeue_ready();
+  target->listed = false;
+  if (target == self) {
+    return true;
+  }
+  scheduler()->current = target;
+  scheduler()->departed = target;
+  note_stack_switch(&self->fake_stack, target->stack, target->stack_size);
+  swap_between(self, target);
+  resume_stack_tracking(self->fake_stack);
+  return true;
+}
+
 static void yield_to_scheduler(void) {
   struct stc_coroutine *self = scheduler()->current;
+  if (switch_directly(self)) {
+    return;
+  }
   note_stack_switch(&self->fake_stack, scheduler()->stack, scheduler()->stack_size);
   scheduler()->current = NULL;
   swap_to_scheduler(self);
@@ -621,13 +647,6 @@ struct stc_coroutine *stc_submit(void *(*function)(void *), void *argument) {
   coroutine->deferrals = NULL;
   coroutine->fake_stack = NULL;
   coroutine->park = NULL;
-  coroutine->record.coroutine = NULL;
-  coroutine->record.slots = NULL;
-  coroutine->record.count = 0;
-  coroutine->record.resumed = false;
-  coroutine->fixed.park = NULL;
-  coroutine->fixed.watcher = NULL;
-  coroutine->fixed.occurred = 0;
   coroutine->park_next = NULL;
   coroutine->join_head = NULL;
   coroutine->join_next = NULL;
@@ -1155,9 +1174,6 @@ static void cancel_park(struct stc_coroutine *coroutine) {
   if (park == NULL) {
     return;
   }
-  if (park != &coroutine->record) {
-    abort();
-  }
   coroutine->park = NULL;
   unlink_parked(coroutine);
   for (size_t index = 0; index < park->count; index++) {
@@ -1167,11 +1183,8 @@ static void cancel_park(struct stc_coroutine *coroutine) {
       stc_unwatch(watcher);
     }
   }
-  if (park->slots != &coroutine->fixed) {
-    free(park->slots);
-  }
-  park->slots = NULL;
-  park->count = 0;
+  free(park->slots);
+  free(park);
 }
 
 static struct stc_coroutine *require_current(void) {
@@ -1184,27 +1197,19 @@ static struct stc_coroutine *require_current(void) {
 
 static struct io_park *create_park(size_t count) {
   struct stc_coroutine *self = require_current();
-  struct io_slot *slots = NULL;
-  struct io_park *park = &self->record;
-  if (self->park != NULL || count == 0) {
-    abort();
+  struct io_park *park = calloc(1, sizeof(*park));
+  if (park == NULL) {
+    return NULL;
   }
-  if (count == 1) {
-    slots = &self->fixed;
-  } else {
-    slots = calloc(count, sizeof(*slots));
-    if (slots == NULL) {
-      return NULL;
-    }
+  park->slots = calloc(count, sizeof(*park->slots));
+  if (park->slots == NULL) {
+    free(park);
+    return NULL;
   }
   park->coroutine = self;
-  park->slots = slots;
   park->count = count;
-  park->resumed = false;
   for (size_t index = 0; index < count; index++) {
-    slots[index].park = park;
-    slots[index].watcher = NULL;
-    slots[index].occurred = 0;
+    park->slots[index].park = park;
   }
   self->park = park;
   link_parked(self);
@@ -1973,13 +1978,16 @@ void stc_run(void) {
   }
   scheduler()->running = true;
   scheduler()->stopping = false;
+  unsigned turns = 0;
   for (;;) {
     reap_condemned();
     if (scheduler()->sleep_count > 0 || scheduler()->watcher_count > 0) {
       if (scheduler()->ready_head == NULL) {
         accept_blocked();
-      } else {
+        turns = 0;
+      } else if (turns == 0) {
         accept_polled();
+        turns = 8;
       }
     }
     struct ready *next = dequeue_ready();
@@ -1993,8 +2001,13 @@ void stc_run(void) {
       struct stc_coroutine *coroutine = (struct stc_coroutine *)next;
       coroutine->listed = false;
       switch_from_scheduler(coroutine);
-      if (coroutine->finished) {
-        destroy_coroutine(coroutine);
+      struct stc_coroutine *departed = scheduler()->departed;
+      scheduler()->departed = NULL;
+      if (departed != NULL && departed->finished) {
+        destroy_coroutine(departed);
+      }
+      if (turns > 0) {
+        turns--;
       }
       continue;
     }
