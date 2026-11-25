@@ -1973,13 +1973,16 @@ void stc_run(void) {
   }
   scheduler()->running = true;
   scheduler()->stopping = false;
+  unsigned turns = 0;
   for (;;) {
     reap_condemned();
     if (scheduler()->sleep_count > 0 || scheduler()->watcher_count > 0) {
       if (scheduler()->ready_head == NULL) {
         accept_blocked();
-      } else {
+        turns = 0;
+      } else if (turns == 0) {
         accept_polled();
+        turns = 8;
       }
     }
     struct ready *next = dequeue_ready();
@@ -1995,6 +1998,9 @@ void stc_run(void) {
       switch_from_scheduler(coroutine);
       if (coroutine->finished) {
         destroy_coroutine(coroutine);
+      }
+      if (turns > 0) {
+        turns--;
       }
       continue;
     }
