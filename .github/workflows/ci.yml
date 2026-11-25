@@ -122,13 +122,47 @@ jobs:
       - name: Bench
         shell: bash
         run: |
+          set -euo pipefail
           if [ "$RUNNER_OS" = Windows ]; then
-            bench=$(find build -type f -name bench.exe ! -path '*/CMakeFiles/*' | head -n 1)
+            cmake -B build-bench -T ClangCL -A "${{ matrix.arch }}" -DSTC_SANITIZE=OFF
+            cmake --build build-bench --config Release --target bench
+            bench=$(find build-bench -type f -name bench.exe ! -path '*/CMakeFiles/*' | head -n 1)
           else
-            bench=$(find build -type f -name bench ! -path '*/CMakeFiles/*' | head -n 1)
+            cmake -B build-bench -DCMAKE_BUILD_TYPE=Release -DSTC_SANITIZE=OFF
+            cmake --build build-bench --target bench
+            bench=$(find build-bench -type f -name bench ! -path '*/CMakeFiles/*' | head -n 1)
           fi
-          "$bench" | tee "$RUNNER_TEMP/bench.txt"
-          number=$(sed -n 's/^per_second //p' "$RUNNER_TEMP/bench.txt" | tail -n 1)
-          echo "### Bench" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "$number operations per second" >> "$GITHUB_STEP_SUMMARY"
+          : > "$RUNNER_TEMP/bench.txt"
+          for round in 1 2 3 4 5 6 7 8; do
+            if [ "$RUNNER_OS" = Linux ] && command -v taskset >/dev/null; then
+              taskset -c 0 "$bench"
+            else
+              "$bench"
+            fi | tee -a "$RUNNER_TEMP/bench.txt"
+          done
+          py=$(command -v python3 || command -v python)
+          summary=$(
+            BENCH_LOG="$RUNNER_TEMP/bench.txt" "$py" - <<'PY'
+          import os
+          from pathlib import Path
+
+          rates = []
+          for line in Path(os.environ["BENCH_LOG"]).read_text().splitlines():
+              if line.startswith("per_second "):
+                  rates.append(int(line.split()[1]))
+          if len(rates) != 8:
+              raise SystemExit(f"expected 8 rates, got {len(rates)}: {rates}")
+          rates.sort()
+          print((rates[3] + rates[4]) // 2)
+          print(" ".join(str(rate) for rate in rates))
+          PY
+          )
+          number=$(printf '%s\n' "$summary" | sed -n '1p')
+          samples=$(printf '%s\n' "$summary" | sed -n '2p')
+          {
+            echo "### Bench"
+            echo ""
+            echo "$number operations per second (median of 8 unsanitized Release runs)"
+            echo ""
+            echo "samples: $samples"
+          } >> "$GITHUB_STEP_SUMMARY"
