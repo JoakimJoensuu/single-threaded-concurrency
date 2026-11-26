@@ -44,7 +44,7 @@ enum { map_line_length = 256, hexadecimal = 16 };
 
 static void *address_from(uintptr_t value) {
   void *address = NULL;
-  memcpy((void *)&address, (const void *)&value, sizeof address);
+  memcpy((void *)&address, (const void *)&value, sizeof(address));
   return address;
 }
 
@@ -153,7 +153,7 @@ int read_scheduler_stack(void **low, size_t *size) {
       line[length - 1] = '\0';
       length--;
     }
-    size_t mark_length = sizeof "[stack]" - 1;
+    size_t mark_length = sizeof("[stack]") - 1;
     if (length < mark_length || strcmp(line + (length - mark_length), "[stack]") != 0) {
       continue;
     }
@@ -228,7 +228,7 @@ void disarm_timer(struct platform_state *platform) {
 
 void clear_timer(struct platform_state *platform) {
   uint64_t expirations = 0;
-  ssize_t result = read(platform->timer_fd, &expirations, sizeof expirations);
+  ssize_t result = read(platform->timer_fd, &expirations, sizeof(expirations));
   if (result < 0 && errno != EAGAIN) {
     abort();
   }
