@@ -136,15 +136,16 @@ static int tune_socket(intptr_t descriptor) {
   int enabled = 1;
 #ifdef _WIN32
   return setsockopt((SOCKET)(uintptr_t)descriptor, IPPROTO_TCP, TCP_NODELAY, (char *)&enabled,
-                    (int)sizeof enabled);
+                    (int)sizeof(enabled));
 #else
 #ifdef __APPLE__
-  if (setsockopt((int)descriptor, SOL_SOCKET, SO_NOSIGPIPE, &enabled, (socklen_t)sizeof enabled) !=
+  if (setsockopt((int)descriptor, SOL_SOCKET, SO_NOSIGPIPE, &enabled, (socklen_t)sizeof(enabled)) !=
       0) {
     return -1;
   }
 #endif
-  return setsockopt((int)descriptor, IPPROTO_TCP, TCP_NODELAY, &enabled, (socklen_t)sizeof enabled);
+  return setsockopt((int)descriptor, IPPROTO_TCP, TCP_NODELAY, &enabled,
+                    (socklen_t)sizeof(enabled));
 #endif
 }
 
@@ -159,8 +160,8 @@ static int open_listener(intptr_t *listener, struct sockaddr_in *address, size_t
   bound.sin_port = 0;
 #ifdef _WIN32
   SOCKET socket_descriptor = (SOCKET)(uintptr_t)descriptor;
-  int stored = (int)sizeof bound;
-  if (bind(socket_descriptor, (struct sockaddr *)&bound, (int)sizeof bound) != 0 ||
+  int stored = (int)sizeof(bound);
+  if (bind(socket_descriptor, (struct sockaddr *)&bound, (int)sizeof(bound)) != 0 ||
       listen(socket_descriptor, listen_backlog) != 0 ||
       getsockname(socket_descriptor, (struct sockaddr *)&bound, &stored) != 0) {
     close_descriptor(descriptor);
@@ -169,7 +170,7 @@ static int open_listener(intptr_t *listener, struct sockaddr_in *address, size_t
   *length = (size_t)stored;
 #else
   int socket_descriptor = (int)descriptor;
-  socklen_t stored = (socklen_t)sizeof bound;
+  socklen_t stored = (socklen_t)sizeof(bound);
   if (bind(socket_descriptor, (struct sockaddr *)&bound, stored) != 0 ||
       listen(socket_descriptor, listen_backlog) != 0 ||
       getsockname(socket_descriptor, (struct sockaddr *)&bound, &stored) != 0) {
@@ -193,12 +194,12 @@ static int open_pair(intptr_t ends[2]) {
   address.sin_family = AF_INET;
   address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   address.sin_port = 0;
-  if (bind(listener, (struct sockaddr *)&address, (int)sizeof address) != 0 ||
+  if (bind(listener, (struct sockaddr *)&address, (int)sizeof(address)) != 0 ||
       listen(listener, listen_backlog) != 0) {
     closesocket(listener);
     return -1;
   }
-  int length = (int)sizeof address;
+  int length = (int)sizeof(address);
   if (getsockname(listener, (struct sockaddr *)&address, &length) != 0) {
     closesocket(listener);
     return -1;
@@ -208,7 +209,7 @@ static int open_pair(intptr_t ends[2]) {
     closesocket(listener);
     return -1;
   }
-  if (connect(client, (struct sockaddr *)&address, (int)sizeof address) != 0) {
+  if (connect(client, (struct sockaddr *)&address, (int)sizeof(address)) != 0) {
     closesocket(client);
     closesocket(listener);
     return -1;
@@ -838,7 +839,7 @@ int main(int argc, char **argv) {
   if (stc_initialize() != 0) {
     return 1;
   }
-  profile.connections = calloc((size_t)profile.rounds, sizeof *profile.connections);
+  profile.connections = calloc((size_t)profile.rounds, sizeof(*profile.connections));
   profile.pending = stc_queue();
   if (profile.connections == NULL || profile.pending == NULL ||
       open_listener(&profile.listener, &profile.address, &profile.length) != 0 ||

@@ -315,12 +315,12 @@ static int open_pair(void) {
   address.sin_family = AF_INET;
   address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   address.sin_port = 0;
-  if (bind(listener, (struct sockaddr *)&address, sizeof address) != 0 ||
+  if (bind(listener, (struct sockaddr *)&address, sizeof(address)) != 0 ||
       listen(listener, 1) != 0) {
     closesocket(listener);
     return -1;
   }
-  int length = (int)sizeof address;
+  int length = (int)sizeof(address);
   if (getsockname(listener, (struct sockaddr *)&address, &length) != 0) {
     closesocket(listener);
     return -1;
@@ -331,9 +331,9 @@ static int open_pair(void) {
     return -1;
   }
   DWORD timeout = 2000;
-  int timeout_size = (int)sizeof timeout;
+  int timeout_size = (int)sizeof(timeout);
   setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, (const char *)&timeout, timeout_size);
-  if (connect(client, (struct sockaddr *)&address, sizeof address) != 0) {
+  if (connect(client, (struct sockaddr *)&address, sizeof(address)) != 0) {
     closesocket(client);
     closesocket(listener);
     return -1;
@@ -1850,7 +1850,7 @@ Ensure(stop_cancels_a_timed_pull) {
 /* cgreen's test process does not inherit SystemRoot, which Winsock requires. */
 static void ensure_system_root(void) {
   char existing[2];
-  if (GetEnvironmentVariableA("SystemRoot", existing, (DWORD)sizeof existing) > 0) {
+  if (GetEnvironmentVariableA("SystemRoot", existing, (DWORD)sizeof(existing)) > 0) {
     return;
   }
   char directory[MAX_PATH];

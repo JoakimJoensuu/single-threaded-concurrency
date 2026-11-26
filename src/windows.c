@@ -15,13 +15,13 @@ enum {
 
 static void *address_from(uintptr_t value) {
   void *address = NULL;
-  memcpy((void *)&address, (const void *)&value, sizeof address);
+  memcpy((void *)&address, (const void *)&value, sizeof(address));
   return address;
 }
 
 static uintptr_t entry_bits(void (*entry)(void)) {
   uintptr_t bits = 0;
-  memcpy((void *)&bits, (const void *)&entry, sizeof bits);
+  memcpy((void *)&bits, (const void *)&entry, sizeof(bits));
   return bits;
 }
 
@@ -67,13 +67,13 @@ int read_stack_limit(size_t *limit) {
     return -1;
   }
   IMAGE_DOS_HEADER dos;
-  memcpy(&dos, image, sizeof dos);
+  memcpy(&dos, image, sizeof(dos));
   if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew <= 0) {
     return -1;
   }
   unsigned char *base = image;
   IMAGE_NT_HEADERS headers;
-  memcpy(&headers, base + (size_t)dos.e_lfanew, sizeof headers);
+  memcpy(&headers, base + (size_t)dos.e_lfanew, sizeof(headers));
   if (headers.Signature != IMAGE_NT_SIGNATURE || headers.OptionalHeader.SizeOfStackReserve == 0) {
     return -1;
   }
@@ -126,7 +126,7 @@ void swap_context(struct switch_context *origin, struct switch_context *target, 
     unsigned char *low = stack;
     struct _TEB *teb = NtCurrentTeb();
     NT_TIB *tib = NULL;
-    memcpy(&tib, &teb, sizeof tib);
+    memcpy(&tib, &teb, sizeof(tib));
     tib->StackLimit = low;
     tib->StackBase = low + stack_size;
 #else
@@ -395,7 +395,7 @@ static void discard_signaled_watches(struct platform_state *platform) {
       continue;
     }
     WSANETWORKEVENTS network;
-    memset(&network, 0, sizeof network);
+    memset(&network, 0, sizeof(network));
     if (WSAEnumNetworkEvents(platform->watch_polls[index].fd, platform->watch_events[index],
                              &network) != 0 &&
         WSAResetEvent(platform->watch_events[index]) == FALSE) {

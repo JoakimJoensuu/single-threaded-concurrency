@@ -48,12 +48,12 @@ static int open_pair(intptr_t ends[2]) {
   address.sin_family = AF_INET;
   address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   address.sin_port = 0;
-  if (bind(listener, (struct sockaddr *)&address, sizeof address) != 0 ||
+  if (bind(listener, (struct sockaddr *)&address, sizeof(address)) != 0 ||
       listen(listener, 1) != 0) {
     closesocket(listener);
     return -1;
   }
-  int length = (int)sizeof address;
+  int length = (int)sizeof(address);
   if (getsockname(listener, (struct sockaddr *)&address, &length) != 0) {
     closesocket(listener);
     return -1;
@@ -63,7 +63,7 @@ static int open_pair(intptr_t ends[2]) {
     closesocket(listener);
     return -1;
   }
-  if (connect(client, (struct sockaddr *)&address, sizeof address) != 0) {
+  if (connect(client, (struct sockaddr *)&address, sizeof(address)) != 0) {
     closesocket(client);
     closesocket(listener);
     return -1;
