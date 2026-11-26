@@ -88,12 +88,12 @@ static int open_pair(intptr_t ends[2]) {
   address.sin_family = AF_INET;
   address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   address.sin_port = 0;
-  if (bind(listener, (struct sockaddr *)&address, (int)sizeof address) != 0 ||
+  if (bind(listener, (struct sockaddr *)&address, (int)sizeof(address)) != 0 ||
       listen(listener, listen_backlog) != 0) {
     closesocket(listener);
     return -1;
   }
-  int length = (int)sizeof address;
+  int length = (int)sizeof(address);
   if (getsockname(listener, (struct sockaddr *)&address, &length) != 0) {
     closesocket(listener);
     return -1;
@@ -103,7 +103,7 @@ static int open_pair(intptr_t ends[2]) {
     closesocket(listener);
     return -1;
   }
-  if (connect(client, (struct sockaddr *)&address, (int)sizeof address) != 0) {
+  if (connect(client, (struct sockaddr *)&address, (int)sizeof(address)) != 0) {
     closesocket(client);
     closesocket(listener);
     return -1;
@@ -260,8 +260,8 @@ static int read_baseline(uint64_t *baseline) {
   FILE *file = NULL;
   char *end = NULL;
   unsigned long long value = 0;
-  int length = snprintf(path, sizeof path, "%s/%s", STC_BENCH_BASELINES, platform_name());
-  if (length < 0 || (size_t)length >= sizeof path) {
+  int length = snprintf(path, sizeof(path), "%s/%s", STC_BENCH_BASELINES, platform_name());
+  if (length < 0 || (size_t)length >= sizeof(path)) {
     return -1;
   }
 #ifdef __linux__
@@ -276,7 +276,7 @@ static int read_baseline(uint64_t *baseline) {
   if (file == NULL) {
     return 1;
   }
-  if (fgets(text, (int)sizeof text, file) == NULL) {
+  if (fgets(text, (int)sizeof(text), file) == NULL) {
     (void)fclose(file);
     return -1;
   }
